@@ -788,6 +788,20 @@ func (c *QuoteVerificationConfig) client() *http.Client {
 	return &http.Client{Timeout: timeout}
 }
 
+// maxVerifierExcerpt bounds how much of a verification service's answer an
+// error carries: enough to say what went wrong, not a copy of the answer
+// for every log line and caller that sees the error.
+const maxVerifierExcerpt = 256
+
+// verifierExcerpt is the start of a verification service's answer, for an
+// error message.
+func verifierExcerpt(b []byte) string {
+	if len(b) <= maxVerifierExcerpt {
+		return string(b)
+	}
+	return string(b[:maxVerifierExcerpt]) + fmt.Sprintf("... (%d bytes)", len(b))
+}
+
 // readVerifierBody reads a verification service's answer, up to
 // maxVerifierResponse bytes.
 func readVerifierBody(r io.Reader) ([]byte, error) {
@@ -839,7 +853,7 @@ func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatfo
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("quote verification: server returned HTTP %d: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("quote verification: server returned HTTP %d: %s", resp.StatusCode, verifierExcerpt(respBody))
 	}
 
 	var parsed struct {
@@ -850,7 +864,7 @@ func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatfo
 		Platform    *platformResponse `json:"platform"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, fmt.Errorf("failed to parse quote verification response: %w (body: %s)", err, string(respBody))
+		return nil, fmt.Errorf("failed to parse quote verification response: %w (body: %s)", err, verifierExcerpt(respBody))
 	}
 
 	result := &QuoteVerificationResult{
@@ -940,7 +954,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("tdx-gpu verification: server returned HTTP %d: %s", resp.StatusCode, string(respBody))
+		return nil, nil, fmt.Errorf("tdx-gpu verification: server returned HTTP %d: %s", resp.StatusCode, verifierExcerpt(respBody))
 	}
 
 	var parsed struct {
@@ -952,7 +966,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig,
 		Platform       *platformResponse     `json:"platform"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, nil, fmt.Errorf("failed to parse tdx-gpu verification response: %w (body: %s)", err, string(respBody))
+		return nil, nil, fmt.Errorf("failed to parse tdx-gpu verification response: %w (body: %s)", err, verifierExcerpt(respBody))
 	}
 
 	result := &QuoteVerificationResult{

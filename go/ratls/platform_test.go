@@ -296,3 +296,15 @@ func TestVerifyQuoteRefusesAnOversizedAnswer(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVerifyQuoteErrorCarriesAnExcerpt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 10000))
+	}))
+	defer srv.Close()
+	_, err := verifyQuote([]byte("q"), &QuoteVerificationConfig{Endpoint: srv.URL}, nil, "tdx")
+	if err == nil || len(err.Error()) > maxVerifierExcerpt+200 || !strings.Contains(err.Error(), "(10000 bytes)") {
+		t.Fatalf("want a short excerpt, got %.120v", err)
+	}
+}
