@@ -253,7 +253,13 @@ type QuoteVerificationConfig struct {
 	// if listed. Only consulted when EnforceTCBStatus is true.
 	AcceptableTCBStatuses []TCBStatus
 	// TimeoutSecs is the HTTP request timeout in seconds (default: 10).
+	// Ignored when HTTPClient is set.
 	TimeoutSecs int
+	// HTTPClient, when set, sends the verification request instead of a
+	// default client. A caller that lets someone else name Endpoint uses it
+	// to decide where the request may go: no redirects, no internal
+	// addresses.
+	HTTPClient *http.Client
 }
 
 // QuoteVerificationResult is the result of remote quote verification.
@@ -766,6 +772,35 @@ func bytesEqual(a, b []byte) bool {
 	return true
 }
 
+// maxVerifierResponse bounds a verification service's answer. The answers
+// are a few kilobytes; a service that sends more is refused, not buffered.
+const maxVerifierResponse = 1 << 20
+
+// client returns the HTTP client the verification request is sent with.
+func (c *QuoteVerificationConfig) client() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	timeout := time.Duration(c.TimeoutSecs) * time.Second
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	return &http.Client{Timeout: timeout}
+}
+
+// readVerifierBody reads a verification service's answer, up to
+// maxVerifierResponse bytes.
+func readVerifierBody(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxVerifierResponse+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxVerifierResponse {
+		return nil, fmt.Errorf("the answer is larger than %d bytes", maxVerifierResponse)
+	}
+	return b, nil
+}
+
 // verifyQuote verifies the raw quote against a remote quote verification service.
 // allowedPlatforms, when non-empty, is sent to the server and enforced here too;
 // tee names the evidence family so the platform identity can be read from the quote.
@@ -781,11 +816,7 @@ func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatfo
 		return nil, fmt.Errorf("quote verification: %w", err)
 	}
 
-	timeout := time.Duration(config.TimeoutSecs) * time.Second
-	if timeout == 0 {
-		timeout = 10 * time.Second
-	}
-	httpClient := &http.Client{Timeout: timeout}
+	httpClient := config.client()
 
 	req, err := http.NewRequest("POST", config.Endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -802,7 +833,7 @@ func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatfo
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readVerifierBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("quote verification: failed to read response body: %w", err)
 	}
@@ -886,11 +917,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig,
 		return nil, nil, fmt.Errorf("tdx-gpu verification: %w", err)
 	}
 
-	timeout := time.Duration(config.TimeoutSecs) * time.Second
-	if timeout == 0 {
-		timeout = 10 * time.Second
-	}
-	httpClient := &http.Client{Timeout: timeout}
+	httpClient := config.client()
 
 	req, err := http.NewRequest("POST", config.Endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -907,7 +934,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig,
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readVerifierBody(resp.Body)
 	if err != nil {
 		return nil, nil, fmt.Errorf("tdx-gpu verification: failed to read response body: %w", err)
 	}

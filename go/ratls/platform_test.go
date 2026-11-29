@@ -261,3 +261,38 @@ func TestLocalPlatformIsAuthoritativeAndCrossChecked(t *testing.T) {
 		t.Errorf("disagreeing server: %v", err)
 	}
 }
+
+func TestVerifyQuoteUsesTheCallersHTTPClient(t *testing.T) {
+	srv, _ := fakeAttestationServer(t, nil)
+	defer srv.Close()
+	used := false
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		used = true
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	config := &QuoteVerificationConfig{Endpoint: srv.URL, HTTPClient: client}
+	if _, err := verifyQuote([]byte("q"), config, nil, "tdx"); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !used {
+		t.Error("the configured HTTP client was not used")
+	}
+}
+
+func TestVerifyQuoteRefusesAnOversizedAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxVerifierResponse+10))
+	}))
+	defer srv.Close()
+	config := &QuoteVerificationConfig{Endpoint: srv.URL}
+	if _, err := verifyQuote([]byte("q"), config, nil, "tdx"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("want the size refusal, got %v", err)
+	}
+	if _, _, err := verifyTDXGPU([]byte("q"), []byte("gpu"), config, nil, "tdx-gpu"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("tdx-gpu: want the size refusal, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
