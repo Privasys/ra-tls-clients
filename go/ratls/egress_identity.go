@@ -9,6 +9,8 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,8 +20,15 @@ import (
 
 // Mutual RA-TLS from inside an enclave-os-virtual container.
 //
-// A container never mints its own identity and cannot produce a TDX quote. The
-// measured manager does both:
+// Use Connect (egress_tunnel.go) and HeaderEvidence: the manager keeps the
+// identity's private key and connects or quotes for the container. The
+// key-handing flow below (GetClientCertificate with ClientEvidence) is
+// deprecated: the evidence binds the key, not the certificate's app id and
+// code hash, so a container holding its key could claim another app's.
+// Runtimes stop handing the key out once every caller has moved.
+//
+// The deprecated flow. A container never mints its own identity and cannot
+// produce a TDX quote. The measured manager does both:
 //
 //   - POST /api/v1/egress-identity returns the container's client certificate
 //     (leaf key, chain, app-id and code-digest OIDs, no evidence). The
@@ -65,6 +74,8 @@ func NewEgressIdentity(managerURL, containerToken string) *EgressIdentity {
 
 // GetClientCertificate is the tls.Config callback: it returns the cached
 // certificate or fetches a new one from the manager.
+//
+// Deprecated: the container should not hold its identity key. Use Connect.
 func (e *EgressIdentity) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -104,6 +115,8 @@ func (e *EgressIdentity) fetchCertificate() (*tls.Certificate, error) {
 
 // ClientEvidence is the ClientEvidenceSource: it asks the manager for a quote
 // over the report_data this connection needs.
+//
+// Deprecated: use Connect, which leaves the key with the manager.
 func (e *EgressIdentity) ClientEvidence(req ClientEvidenceRequest) (*ClientEvidence, error) {
 	spkiHash := sha256.Sum256(req.SPKIDER)
 	raw, err := e.post("/api/v1/egress-evidence", map[string]any{
@@ -161,10 +174,68 @@ func (e *EgressIdentity) post(path string, body any) ([]byte, error) {
 // key, the caller-chosen 32-byte challenge and HeaderIdentityHctx. The control
 // plane verifies the quote, recomputes report_data and reads the app id from
 // the certificate.
+//
+// It asks the manager's key-free route (POST /api/v1/egress-header-identity),
+// which returns the certificate and the quote without the key. A runtime
+// without that route answers 404 and the deprecated two-call flow is used.
 func (e *EgressIdentity) HeaderEvidence(challenge []byte) (certDER []byte, quote []byte, err error) {
 	if len(challenge) != ContextLen {
 		return nil, nil, fmt.Errorf("ratls: header identity challenge must be %d bytes", ContextLen)
 	}
+	certDER, quote, err = e.headerEvidenceKeyless(challenge)
+	if err == nil || !errors.Is(err, errNoKeylessRoute) {
+		return certDER, quote, err
+	}
+	return e.headerEvidenceLegacy(challenge)
+}
+
+// errNoKeylessRoute marks a runtime that predates the key-free routes.
+var errNoKeylessRoute = errors.New("ratls: the runtime has no key-free header identity route")
+
+func (e *EgressIdentity) headerEvidenceKeyless(challenge []byte) ([]byte, []byte, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"v":         ProtocolVersion,
+		"challenge": base64.RawURLEncoding.EncodeToString(challenge),
+	})
+	req, err := http.NewRequest(http.MethodPost, e.managerURL+"/api/v1/egress-header-identity", bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.http.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ratls: call egress-header-identity: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, nil, errNoKeylessRoute
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("ratls: egress-header-identity returned %d: %s", resp.StatusCode, string(raw))
+	}
+	var out struct {
+		CertPEM string `json:"cert_pem"`
+		Quote   string `json:"quote"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, nil, fmt.Errorf("ratls: parse egress-header-identity response: %w", err)
+	}
+	blk, _ := pem.Decode([]byte(out.CertPEM))
+	if blk == nil || blk.Type != "CERTIFICATE" {
+		return nil, nil, errors.New("ratls: egress-header-identity returned no certificate")
+	}
+	quote, err := b64Decode(out.Quote)
+	if err != nil || len(quote) == 0 {
+		return nil, nil, errors.New("ratls: egress-header-identity quote is not base64url")
+	}
+	return blk.Bytes, quote, nil
+}
+
+// headerEvidenceLegacy is the deprecated flow: fetch the key-bearing identity,
+// then a quote for its key.
+func (e *EgressIdentity) headerEvidenceLegacy(challenge []byte) (certDER []byte, quote []byte, err error) {
 	cert, err := e.GetClientCertificate(nil)
 	if err != nil {
 		return nil, nil, err

@@ -32,6 +32,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1101,7 +1102,12 @@ type Options struct {
 
 // Client is a verified RA-TLS v2 connection.
 type Client struct {
-	conn      *tls.Conn
+	// conn is the TLS connection when this client holds it, nil for a
+	// connection the container's manager made (EgressIdentity.Connect).
+	conn *tls.Conn
+	// nc carries the bytes: conn itself, or the plaintext tunnel through the
+	// manager.
+	nc        net.Conn
 	peerCerts []*x509.Certificate
 
 	mode           AttestationMode
@@ -1236,13 +1242,15 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 	tlsConfig.InsecureSkipVerify = true
 	tlsConfig.VerifyPeerCertificate = verifyServerChain(anchors, acceptFleet, acceptPublic, serverName)
 
-	addr := fmt.Sprintf("%s:%d", host, port)
+	// An IPv6 host needs brackets; one given with them already keeps them once.
+	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 	dialer := &net.Dialer{Timeout: opts.Timeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	if err != nil {
 		return nil, fmt.Errorf("TLS connect: %w", err)
 	}
 	client.conn = conn
+	client.nc = conn
 	client.peerCerts = conn.ConnectionState().PeerCertificates
 
 	// Evidence exchange, before any application data. A failure here closes
@@ -1260,15 +1268,30 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 
 // Close closes the connection.
 func (c *Client) Close() error {
-	return c.conn.Close()
+	return c.nc.Close()
 }
 
-// Conn exposes the verified connection for callers that pool it (an
+// Conn exposes the verified TLS connection for callers that pool it (an
 // http.Transport DialTLSContext). The caller takes over the connection's
 // lifetime: requests multiplexed over it inherit the handshake-bound
-// attestation verified once at dial.
+// attestation verified once at dial. It is nil for a connection the
+// container's manager made (EgressIdentity.Connect): use NetConn, which
+// works for both.
 func (c *Client) Conn() *tls.Conn {
 	return c.conn
+}
+
+// NetConn is the verified connection as a net.Conn: the TLS connection, or
+// the plaintext tunnel through the container's manager. Pooling callers
+// return it from DialTLSContext.
+func (c *Client) NetConn() net.Conn {
+	return c.nc
+}
+
+// ManagerTunnel reports whether the container's manager made this connection
+// (EgressIdentity.Connect).
+func (c *Client) ManagerTunnel() bool {
+	return c.conn == nil
 }
 
 // PeerCertificates returns the peer's x509 certificates from the TLS handshake.
@@ -1278,6 +1301,9 @@ func (c *Client) PeerCertificates() []*x509.Certificate {
 
 // TLSVersion returns the negotiated TLS version string.
 func (c *Client) TLSVersion() string {
+	if c.conn == nil {
+		return "TLSv1.3 (manager)"
+	}
 	state := c.conn.ConnectionState()
 	switch state.Version {
 	case tls.VersionTLS13:
@@ -1291,6 +1317,9 @@ func (c *Client) TLSVersion() string {
 
 // CipherSuite returns the negotiated cipher suite name.
 func (c *Client) CipherSuite() string {
+	if c.conn == nil {
+		return ""
+	}
 	return tls.CipherSuiteName(c.conn.ConnectionState().CipherSuite)
 }
 
@@ -1327,7 +1356,7 @@ func (c *Client) PeerCertificatesDER() [][]byte {
 func (c *Client) sendHTTPRequest(method, path string, body []byte, authToken string, connClose bool) error {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "%s %s HTTP/1.1\r\nHost: %s\r\n",
-		method, path, c.conn.RemoteAddr().String())
+		method, path, c.nc.RemoteAddr().String())
 	if len(body) > 0 {
 		fmt.Fprintf(&buf, "Content-Length: %d\r\nContent-Type: application/json\r\n", len(body))
 	}
@@ -1341,7 +1370,7 @@ func (c *Client) sendHTTPRequest(method, path string, body []byte, authToken str
 	if len(body) > 0 {
 		buf.Write(body)
 	}
-	_, err := c.conn.Write(buf.Bytes())
+	_, err := c.nc.Write(buf.Bytes())
 	return err
 }
 
@@ -1356,7 +1385,7 @@ func (c *Client) recvHTTPResponse() (int, []byte, error) {
 		if idx := bytes.Index(buf, []byte("\r\n\r\n")); idx >= 0 {
 			break
 		}
-		n, err := c.conn.Read(tmp)
+		n, err := c.nc.Read(tmp)
 		if n > 0 {
 			buf = append(buf, tmp[:n]...)
 		}
@@ -1398,7 +1427,7 @@ func (c *Client) recvHTTPResponse() (int, []byte, error) {
 	// Collect body
 	body := buf[bodyStart:]
 	for len(body) < contentLength {
-		n, err := c.conn.Read(tmp)
+		n, err := c.nc.Read(tmp)
 		if n > 0 {
 			body = append(body, tmp[:n]...)
 		}
@@ -1559,10 +1588,10 @@ func (c *Client) HTTPDoHeader(method, path, hostHeader string, body []byte, hdr 
 		}
 		req.ContentLength = int64(len(body))
 	}
-	if err := req.Write(c.conn); err != nil {
+	if err := req.Write(c.nc); err != nil {
 		return nil, err
 	}
-	return http.ReadResponse(bufio.NewReader(c.conn), req)
+	return http.ReadResponse(bufio.NewReader(c.nc), req)
 }
 
 // SetAttestationServers sends PUT /attestation-servers.
@@ -1606,7 +1635,7 @@ func (c *Client) Shutdown(authToken string) error {
 // -- Legacy frame protocol (deprecated) -----------------------------------
 
 func (c *Client) sendFrame(payload []byte) error {
-	_, err := c.conn.Write(encodeFrame(payload))
+	_, err := c.nc.Write(encodeFrame(payload))
 	return err
 }
 
@@ -1625,7 +1654,7 @@ func (c *Client) recvFrame() ([]byte, error) {
 	buf := make([]byte, 0, 4096)
 	tmp := make([]byte, 4096)
 	for {
-		n, err := c.conn.Read(tmp)
+		n, err := c.nc.Read(tmp)
 		if n > 0 {
 			buf = append(buf, tmp[:n]...)
 			if payload, _, ok := decodeFrame(buf); ok {

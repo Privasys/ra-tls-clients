@@ -484,10 +484,10 @@ func (c *Client) present(ev *Evidence) error {
 // attestRoundTrip sends one attest message and returns the status and body.
 func (c *Client) attestRoundTrip(body []byte) (int, []byte, error) {
 	if c.framing == FramingRaw {
-		if err := writeFrame(c.conn, body); err != nil {
+		if err := writeFrame(c.nc, body); err != nil {
 			return 0, nil, fmt.Errorf("ratls: attest frame: %w", err)
 		}
-		resp, err := readFrame(c.conn)
+		resp, err := readFrame(c.nc)
 		if err != nil {
 			return 0, nil, fmt.Errorf("ratls: attest frame: %w", err)
 		}
@@ -495,7 +495,7 @@ func (c *Client) attestRoundTrip(body []byte) (int, []byte, error) {
 	}
 	host := c.hostHeader
 	if host == "" {
-		host = c.conn.RemoteAddr().String()
+		host = c.nc.RemoteAddr().String()
 	}
 	req, err := http.NewRequest(http.MethodPost, "https://"+host+AttestPath, bytes.NewReader(body))
 	if err != nil {
@@ -504,10 +504,10 @@ func (c *Client) attestRoundTrip(body []byte) (int, []byte, error) {
 	req.Host = host
 	req.Header.Set("Content-Type", "application/json")
 	req.ContentLength = int64(len(body))
-	if err := req.Write(c.conn); err != nil {
+	if err := req.Write(c.nc); err != nil {
 		return 0, nil, fmt.Errorf("ratls: attest request: %w", err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(c.conn), req)
+	resp, err := http.ReadResponse(bufio.NewReader(c.nc), req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("ratls: attest response: %w", err)
 	}
@@ -569,12 +569,15 @@ func (c *Client) Reattest() error {
 	if c.framing == FramingRaw {
 		return fmt.Errorf("ratls: re-attestation is not possible on the raw binding; reconnect instead")
 	}
+	if c.conn == nil {
+		return fmt.Errorf("ratls: a connection the manager made cannot be re-attested from the container; open a new one")
+	}
 	err := c.attest(c.mode)
 	if err == nil && c.lastPolicy != nil {
 		_, err = c.VerifyCertificate(c.lastPolicy)
 	}
 	if err != nil {
-		c.conn.Close()
+		c.nc.Close()
 	}
 	return err
 }
