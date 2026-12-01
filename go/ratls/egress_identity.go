@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -66,7 +67,7 @@ type EgressIdentity struct {
 // bearer containerToken (PRIVASYS_CONTAINER_TOKEN).
 func NewEgressIdentity(managerURL, containerToken string) *EgressIdentity {
 	return &EgressIdentity{
-		managerURL: managerURL,
+		managerURL: strings.TrimRight(managerURL, "/"),
 		token:      containerToken,
 		http:       &http.Client{Timeout: 5 * time.Second},
 	}

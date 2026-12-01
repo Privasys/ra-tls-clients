@@ -54,6 +54,11 @@ type fakeManager struct {
 	gotHeaders http.Header
 	keyless    bool // serves egress-header-identity
 	legacyHits []string
+	// frameMode, frameContext and staleQuote shape the frame for the
+	// checks a tunnel client makes on it.
+	frameMode    string
+	frameContext []byte
+	staleQuote   bool
 }
 
 func (m *fakeManager) handler(w http.ResponseWriter, r *http.Request) {
@@ -74,9 +79,24 @@ func (m *fakeManager) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b := base64.RawURLEncoding.EncodeToString
-		peer, _ := json.Marshal(map[string]any{"v": 1, "leaf": b(m.leaf), "evidence": map[string]any{
-			"mode": "deterministic", "tee": "tdx", "quote": b(m.quote), "quote_time": m.quoteTime,
-		}})
+		mode := m.frameMode
+		if mode == "" {
+			mode = r.Header.Get("X-Privasys-Egress-Attestation")
+		}
+		qt := m.quoteTime
+		if m.staleQuote {
+			qt = time.Now().Add(-48 * time.Hour).UTC().Format(QuoteTimeLayout)
+		}
+		ev := map[string]any{"mode": mode, "tee": "tdx", "quote": b(m.quote), "quote_time": qt}
+		if c := r.Header.Get("X-Privasys-Egress-Context"); c != "" {
+			ev["context"] = c
+			ev["hctx"] = b(make([]byte, HctxLen))
+		}
+		if m.frameContext != nil {
+			ev["context"] = b(m.frameContext)
+			ev["hctx"] = b(make([]byte, HctxLen))
+		}
+		peer, _ := json.Marshal(map[string]any{"v": 1, "leaf": b(m.leaf), "evidence": ev})
 		frame := make([]byte, 4)
 		binary.BigEndian.PutUint32(frame, uint32(len(peer)))
 		fmt.Fprintf(brw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", egressUpgrade)
@@ -201,6 +221,40 @@ func TestHeaderEvidenceKeylessFirst(t *testing.T) {
 	}
 	if len(old.legacyHits) == 0 || old.legacyHits[0] != "/api/v1/egress-identity" {
 		t.Fatalf("an older runtime did not get the legacy flow: %v", old.legacyHits)
+	}
+}
+
+// The tunnel forwards the caller's context and checks the frame answers its
+// request: the mode asked for, that context, a fresh quote.
+func TestManagerTunnelChecksTheFrame(t *testing.T) {
+	m, srv := startFakeManager(t, true)
+	id := NewEgressIdentity(srv.URL+"/", "tok")
+	ctx := bytes.Repeat([]byte{5}, ContextLen)
+	cli, err := id.Connect("vault.example", 443, &Options{Attestation: AttestationChallenge, Context: ctx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+	if got := m.gotHeaders.Get("X-Privasys-Egress-Context"); got != base64.RawURLEncoding.EncodeToString(ctx) {
+		t.Errorf("context header %q", got)
+	}
+
+	m.frameMode = "deterministic"
+	if _, err := id.Connect("vault.example", 443, &Options{Attestation: AttestationChallenge}); err == nil {
+		t.Error("a deterministic frame answered a challenge request")
+	}
+	m.frameMode = ""
+	m.frameContext = bytes.Repeat([]byte{6}, ContextLen)
+	if _, err := id.Connect("vault.example", 443, &Options{Attestation: AttestationChallenge, Context: ctx}); err == nil {
+		t.Error("evidence bound to another context was accepted")
+	}
+	m.frameContext = nil
+	m.staleQuote = true
+	if _, err := id.Connect("vault.example", 443, &Options{Attestation: AttestationDeterministic}); err == nil {
+		t.Error("a stale quote was accepted")
+	}
+	if _, err := id.Connect("vault.example", 443, &Options{Attestation: AttestationChallenge, Context: []byte{1}}); err == nil {
+		t.Error("a short context was sent")
 	}
 }
 

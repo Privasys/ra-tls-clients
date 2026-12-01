@@ -5,6 +5,7 @@ package ratls
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -63,8 +64,9 @@ type egressPeerWire struct {
 // plaintext tunnel through the manager. Options keeps its meaning, except
 // that the manager's trust anchors apply (CACertPath, Trust and the client
 // certificate fields are ignored) and AttestationNone is refused: a tunnel is
-// always attested. Re-attestation is not available on a tunnel; open a new
-// one.
+// always attested. Context, when set, is the challenge the manager binds the
+// evidence to, as on a direct connection. Re-attestation is not available on
+// a tunnel; open a new one.
 func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client, error) {
 	if opts == nil {
 		opts = &Options{}
@@ -82,6 +84,9 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 	default:
 		return nil, errors.New("ratls: a manager tunnel is always attested (challenge or deterministic)")
 	}
+	if len(opts.Context) != 0 && len(opts.Context) != ContextLen {
+		return nil, fmt.Errorf("ratls: Options.Context must be %d bytes", ContextLen)
+	}
 	framing := "http"
 	if opts.Framing == FramingRaw {
 		framing = "raw"
@@ -90,7 +95,11 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 	if err != nil || mu.Scheme != "http" || mu.Host == "" {
 		return nil, fmt.Errorf("ratls: manager URL %q is not http://host:port", e.managerURL)
 	}
-	conn, err := net.DialTimeout("tcp", mu.Host, timeout)
+	managerAddr := mu.Host
+	if mu.Port() == "" {
+		managerAddr = net.JoinHostPort(mu.Hostname(), "80")
+	}
+	conn, err := net.DialTimeout("tcp", managerAddr, timeout)
 	if err != nil {
 		return nil, fmt.Errorf("ratls: reach the manager: %w", err)
 	}
@@ -112,6 +121,9 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 		req.Header.Set("X-Privasys-Egress-Server-Name", opts.ServerName)
 	}
 	req.Header.Set("X-Privasys-Egress-Attestation", mode)
+	if len(opts.Context) == ContextLen {
+		req.Header.Set("X-Privasys-Egress-Context", base64.RawURLEncoding.EncodeToString(opts.Context))
+	}
 	req.Header.Set("X-Privasys-Egress-Framing", framing)
 	if err := req.Write(conn); err != nil {
 		return fail(fmt.Errorf("ratls: ask the manager for a tunnel: %w", err))
@@ -144,6 +156,17 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 	}
 	peerCerts, ev, err := decodeEgressPeer(raw)
 	if err != nil {
+		return fail(err)
+	}
+	// The frame answers this request: the mode asked for, the challenge
+	// given, and a fresh quote, as a direct connection checks them.
+	if ev.Mode != opts.Attestation {
+		return fail(fmt.Errorf("ratls: manager tunnel evidence is %s, %s was asked for", ev.Mode, opts.Attestation))
+	}
+	if len(opts.Context) == ContextLen && !bytes.Equal(ev.Context, opts.Context) {
+		return fail(errors.New("ratls: manager tunnel evidence is not bound to the context given"))
+	}
+	if ev.QuoteTime, err = CheckQuoteTime(ev.QuoteTimeRaw, time.Now().UTC()); err != nil {
 		return fail(err)
 	}
 	_ = conn.SetDeadline(time.Time{})
