@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -259,3 +260,19 @@ func TestManagerTunnelChecksTheFrame(t *testing.T) {
 }
 
 var _ = bufio.NewReader
+
+// A runtime without the tunnel answers 404: Connect says so with a sentinel
+// a caller can fall back on, and nothing else does.
+func TestManagerTunnelMissingIsASentinel(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	_, err := NewEgressIdentity(srv.URL, "tok").Connect("vault.example", 443, nil)
+	if !errors.Is(err, ErrNoManagerTunnel) {
+		t.Fatalf("404: %v", err)
+	}
+	_, refused := startFakeManager(t, true)
+	_, err = NewEgressIdentity(refused.URL, "tok").Connect("refuse.example", 443, nil)
+	if err == nil || errors.Is(err, ErrNoManagerTunnel) {
+		t.Fatalf("a refusal must not read as a missing tunnel: %v", err)
+	}
+}

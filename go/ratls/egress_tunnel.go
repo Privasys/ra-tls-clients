@@ -37,6 +37,12 @@ import (
 // egressUpgrade is the Upgrade token of a manager egress tunnel.
 const egressUpgrade = "privasys-egress/1"
 
+// ErrNoManagerTunnel is Connect's error on a runtime that predates the
+// manager tunnel (before Enclave OS Virtual tdx-v0.2.157). A caller that must
+// also run there may fall back to the deprecated flow on exactly this error;
+// any other error is a real failure and must not fall back.
+var ErrNoManagerTunnel = errors.New("ratls: this runtime has no manager tunnel (egress-connect); it needs Enclave OS Virtual tdx-v0.2.157 or later")
+
 // maxEgressPeerFrame bounds the peer frame the manager sends after the 101.
 const maxEgressPeerFrame = 1 << 20
 
@@ -136,8 +142,8 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound {
-			return fail(errors.New("ratls: this runtime has no manager tunnel (egress-connect); it needs a newer Enclave OS Virtual"))
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			return fail(ErrNoManagerTunnel)
 		}
 		return fail(fmt.Errorf("ratls: manager tunnel to %s:%d refused (%d): %s", host, port, resp.StatusCode, strings.TrimSpace(string(body))))
 	}
