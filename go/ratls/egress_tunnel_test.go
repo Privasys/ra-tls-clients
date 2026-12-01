@@ -276,3 +276,34 @@ func TestManagerTunnelMissingIsASentinel(t *testing.T) {
 		t.Fatalf("a refusal must not read as a missing tunnel: %v", err)
 	}
 }
+
+// ConnectCompat uses the tunnel when there is one and the old flow only on a
+// runtime without it.
+func TestConnectCompatFallsBackOnlyWithoutATunnel(t *testing.T) {
+	m, srv := startFakeManager(t, true)
+	cli, err := NewEgressIdentity(srv.URL, "tok").ConnectCompat("vault.example", 443, &Options{Attestation: AttestationDeterministic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Close()
+	if !cli.ManagerTunnel() || m.legacyHits != nil {
+		t.Error("a runtime with the tunnel must get the tunnel")
+	}
+	// A refusal is not a missing tunnel: no fallback.
+	if _, err := NewEgressIdentity(srv.URL, "tok").ConnectCompat("refuse.example", 443, nil); err == nil || len(m.legacyHits) != 0 {
+		t.Errorf("a refusal fell back: %v %v", err, m.legacyHits)
+	}
+	// No tunnel: the old flow (its identity fetch is the first manager call).
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/egress-connect" {
+			http.NotFound(w, r)
+			return
+		}
+		m.legacyHits = append(m.legacyHits, r.URL.Path)
+		http.Error(w, "legacy", http.StatusTeapot)
+	}))
+	defer old.Close()
+	if _, err := NewEgressIdentity(old.URL, "tok").ConnectCompat("127.0.0.1", 1, &Options{Timeout: time.Second}); err == nil {
+		t.Fatal("expected the old flow to fail against nothing")
+	}
+}

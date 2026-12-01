@@ -260,3 +260,22 @@ type bufferedConn struct {
 }
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+// ConnectCompat is Connect on a runtime with the manager tunnel, and the
+// deprecated key-holding flow on a runtime without one (before Enclave OS
+// Virtual tdx-v0.2.157), so a caller can deploy before its host rolls. It
+// falls back on ErrNoManagerTunnel only; any other error is returned. It goes
+// once every host has rolled and the runtimes stop handing the key out.
+func (e *EgressIdentity) ConnectCompat(host string, port int, opts *Options) (*Client, error) {
+	cli, err := e.Connect(host, port, opts)
+	if !errors.Is(err, ErrNoManagerTunnel) {
+		return cli, err
+	}
+	var o Options
+	if opts != nil {
+		o = *opts
+	}
+	o.GetClientCertificate = e.GetClientCertificate
+	o.ClientEvidence = e.ClientEvidence
+	return Connect(host, port, &o)
+}
