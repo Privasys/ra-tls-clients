@@ -850,7 +850,6 @@ struct PolicyJson {
     trust: Option<String>,
 }
 
-/// Parses the optional `trust` key of a policy or options JSON object.
 /// A workload app id as its 16 bytes: a UUID, with or without dashes.
 fn parse_app_id(id: &str) -> Result<[u8; 16], String> {
     let plain = id.replace('-', "");
@@ -875,6 +874,7 @@ fn check_app_id(oids: &[ratls_client::OidExtension], want: &[u8; 16]) -> Result<
     }
 }
 
+/// Parses the optional `trust` key of a policy or options JSON object.
 fn parse_trust(json: &str) -> Result<ratls_client::TrustSelection, String> {
     #[derive(serde::Deserialize)]
     struct T {
