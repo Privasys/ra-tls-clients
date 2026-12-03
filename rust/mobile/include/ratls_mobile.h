@@ -93,8 +93,11 @@ char *ratls_request(const char *method, const char *host, uint16_t port,
 /// ratls_request with connection options.
 ///
 /// @param options_json Optional JSON object {"attestation": "challenge" | "deterministic" | "none",
-///                     "trust": "auto" | "fleet" | "public"}; NULL or "" means challenge mode
-///                     with automatic trust (the attested request of ratls_request). A host
+///                     "trust": "auto" | "fleet" | "public", "app_id": "<uuid>"}; NULL or ""
+///                     means challenge mode with automatic trust (the attested request of
+///                     ratls_request). With app_id nothing is sent unless the certificate of
+///                     this connection carries that workload app id (error kind
+///                     "app_mismatch"). A host
 ///                     that is not an enclave is reached with {"attestation": "none",
 ///                     "trust": "public"}: an ordinary TLS connection verified against the
 ///                     public PKI, no evidence exchange.

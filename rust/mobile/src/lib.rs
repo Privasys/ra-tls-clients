@@ -507,6 +507,7 @@ unsafe fn request_inner(
         ratls_client::AttestationMode::Challenge,
         ratls_client::TrustSelection::Auto,
     );
+    let mut app_id: Option<[u8; 16]> = None;
     let (attestation, trust) = if options_json.is_null() {
         defaults
     } else {
@@ -517,6 +518,8 @@ unsafe fn request_inner(
                 struct O {
                     #[serde(default)]
                     attestation: Option<String>,
+                    #[serde(default)]
+                    app_id: Option<String>,
                 }
                 let o: O = match serde_json::from_str(&s) {
                     Ok(o) => o,
@@ -542,6 +545,18 @@ unsafe fn request_inner(
                     Ok(t) => t,
                     Err(e) => return Err(json_error_kind(&e, "config")),
                 };
+                if let Some(id) = o.app_id.as_deref() {
+                    if attestation == ratls_client::AttestationMode::None {
+                        return Err(json_error_kind(
+                            "app_id needs an attested connection",
+                            "config",
+                        ));
+                    }
+                    app_id = match parse_app_id(id) {
+                        Ok(id) => Some(id),
+                        Err(e) => return Err(json_error_kind(&e, "config")),
+                    };
+                }
                 (attestation, trust)
             }
             Err(e) => return Err(json_error(e)),
@@ -637,6 +652,20 @@ unsafe fn request_inner(
         }
     }
 
+    // The caller's headers are for one app. This connection must be to it, and
+    // attested, before any of them is sent.
+    if let Some(want) = app_id {
+        if client.evidence().is_none() {
+            return Err(json_error_kind(
+                "app_id needs an attested connection",
+                "app_mismatch",
+            ));
+        }
+        if let Err(e) = check_app_id(&client.inspect_certificate().custom_oids, &want) {
+            return Err(json_error_kind(&e, "app_mismatch"));
+        }
+    }
+
     let (status, resp_body) = match client.http_request(
         &method_str,
         &path_str,
@@ -657,9 +686,11 @@ unsafe fn request_inner(
 
 /// `ratls_request` with connection options: `options_json` is an optional
 /// JSON object `{"attestation": "challenge" | "deterministic" | "none",
-/// "trust": "auto" | "fleet" | "public"}`. The defaults (NULL or empty)
-/// are challenge mode and automatic trust, the attested request of
-/// `ratls_request`. A host that is not an enclave (the identity provider)
+/// "trust": "auto" | "fleet" | "public", "app_id": "<uuid>"}`. The defaults
+/// (NULL or empty) are challenge mode and automatic trust, the attested request
+/// of `ratls_request`. With `app_id` the request is sent only when the
+/// certificate of this connection carries exactly that workload app id;
+/// otherwise nothing is sent and the error has the kind `app_mismatch`. A host that is not an enclave (the identity provider)
 /// is reached with `{"attestation": "none", "trust": "public"}`: an ordinary
 /// TLS connection verified against the public PKI, no evidence exchange.
 #[no_mangle]
@@ -820,6 +851,30 @@ struct PolicyJson {
 }
 
 /// Parses the optional `trust` key of a policy or options JSON object.
+/// A workload app id as its 16 bytes: a UUID, with or without dashes.
+fn parse_app_id(id: &str) -> Result<[u8; 16], String> {
+    let plain = id.replace('-', "");
+    let bytes = hex::decode(&plain).map_err(|_| format!("app_id is not a UUID: {id}"))?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("app_id is not a UUID: {id}"))
+}
+
+/// The certificate must name `want` as its app, once: none or several is a no.
+fn check_app_id(oids: &[ratls_client::OidExtension], want: &[u8; 16]) -> Result<(), String> {
+    let named: Vec<&[u8]> = oids
+        .iter()
+        .filter(|o| o.oid == ratls_client::OID_WORKLOAD_APP_ID)
+        .map(|o| o.value.as_slice())
+        .collect();
+    match named.as_slice() {
+        [got] if *got == want.as_slice() => Ok(()),
+        [got] => Err(format!("the host is another app: {}", hex::encode(got))),
+        [] => Err("the host names no app id".into()),
+        _ => Err("the host names several app ids".into()),
+    }
+}
+
 fn parse_trust(json: &str) -> Result<ratls_client::TrustSelection, String> {
     #[derive(serde::Deserialize)]
     struct T {
@@ -958,5 +1013,90 @@ mod bytes_ffi_tests {
             assert!(msg.contains("unknown attestation mode"), "{msg}");
             ratls_free_response(r);
         }
+    }
+}
+
+#[cfg(test)]
+mod app_id_tests {
+    use super::*;
+
+    const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn named(values: &[&[u8]]) -> Vec<ratls_client::OidExtension> {
+        values
+            .iter()
+            .map(|v| ratls_client::OidExtension {
+                oid: ratls_client::OID_WORKLOAD_APP_ID.into(),
+                label: String::new(),
+                value: v.to_vec(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_a_uuid_with_or_without_dashes() {
+        let id = parse_app_id(ID).unwrap();
+        assert_eq!(hex::encode(id), "11111111222243338444555555555555");
+        assert_eq!(parse_app_id(&ID.replace('-', "")).unwrap(), id);
+        for bad in [
+            "",
+            "-",
+            "1111",
+            "zz111111222243338444555555555555",
+            "1111111122224333844455555555555555",
+        ] {
+            assert!(parse_app_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_one_app_named_once_passes() {
+        let want = parse_app_id(ID).unwrap();
+        let other = [9u8; 16];
+        assert!(check_app_id(&named(&[&want]), &want).is_ok());
+        for oids in [
+            named(&[]),
+            named(&[&other]),
+            named(&[&want, &other]),
+            named(&[&other, &want]),
+            named(&[&want, &want]),
+            named(&[&want[..15]]),
+            named(&[b""]),
+            named(&[ID.as_bytes()]),
+        ] {
+            assert!(check_app_id(&oids, &want).is_err());
+        }
+        // The same bytes under another extension name no app.
+        let mut elsewhere = named(&[&want]);
+        elsewhere[0].oid = ratls_client::OID_WORKLOAD_CODE_HASH.into();
+        assert!(check_app_id(&elsewhere, &want).is_err());
+    }
+
+    /// The error a request with these options ends in, before any connection.
+    fn refused(options: &CStr) -> String {
+        unsafe {
+            let p = ratls_request_with(
+                c"GET".as_ptr(),
+                c"example.invalid".as_ptr(),
+                443,
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                options.as_ptr(),
+            );
+            let msg = CStr::from_ptr(p).to_string_lossy().into_owned();
+            ratls_free_string(p);
+            msg
+        }
+    }
+
+    #[test]
+    fn a_bad_or_unattested_app_id_is_refused_before_connecting() {
+        assert!(refused(c"{\"app_id\":\"nonsense\"}").contains("not a UUID"));
+        assert!(refused(c"{\"app_id\":\"\"}").contains("not a UUID"));
+        let none =
+            refused(c"{\"attestation\":\"none\",\"app_id\":\"11111111222243338444555555555555\"}");
+        assert!(none.contains("needs an attested connection"), "{none}");
     }
 }
