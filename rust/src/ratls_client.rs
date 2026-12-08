@@ -297,6 +297,47 @@ pub struct QuoteVerificationResult {
     pub fmspc: String,
     pub chip_id: String,
     pub platform_from_quote: bool,
+    /// The attestation server's NVIDIA GPU verdict (`gpuAttestation`), for
+    /// tdx-gpu evidence; None for every other evidence.
+    pub gpu: Option<GpuAttestationResult>,
+}
+
+/// The attestation server's NVIDIA GPU verdict, field for field as its
+/// `gpuAttestation` object (attestation-server src/verify.go,
+/// GPUAttestationResult). `verified` is a genuine GPU in confidential-computing
+/// mode with an authentic report bound to this evidence; `measurements_verified`
+/// is, in addition, firmware and driver measurements matching NVIDIA's signed
+/// reference values. When it is false, `message` says which indexes differ.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GpuAttestationResult {
+    pub verified: bool,
+    pub measurements_verified: bool,
+    pub status: String,
+    pub message: String,
+    pub error: String,
+    pub gpu_uuid: String,
+    pub driver: String,
+    pub vbios: String,
+    pub cc_environment: String,
+}
+
+impl GpuAttestationResult {
+    /// Read from the server's `gpuAttestation` JSON object. Missing or
+    /// mistyped fields read as false or empty.
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Self {
+            verified: v["verified"].as_bool() == Some(true),
+            measurements_verified: v["measurementsVerified"].as_bool() == Some(true),
+            status: s("status"),
+            message: s("message"),
+            error: s("error"),
+            gpu_uuid: s("gpuUuid"),
+            driver: s("driver"),
+            vbios: s("vbios"),
+            cc_environment: s("ccEnvironment"),
+        }
+    }
 }
 
 impl QuoteVerificationResult {
@@ -1230,6 +1271,7 @@ fn verify_quote(
         fmspc: pstr("fmspc"),
         chip_id: pstr("chipId"),
         platform_from_quote: false,
+        gpu: None,
     };
 
     if gpu_evidence.is_some() {
@@ -1240,16 +1282,19 @@ fn verify_quote(
                 "tdx-gpu verification: server returned no GPU attestation result".to_string(),
             ));
         }
-        if gpu["verified"].as_bool() != Some(true) {
+        let verdict = GpuAttestationResult::from_json(gpu);
+        if !verdict.verified {
             return Err(VerifyError::new(
                 VerifyErrorKind::AsRejected,
                 format!(
                     "GPU attestation failed: status={} error={}",
-                    gpu["status"].as_str().unwrap_or(""),
-                    gpu["error"].as_str().unwrap_or("")
+                    verdict.status, verdict.error
                 ),
             ));
         }
+        // Kept for the caller to show. measurements_verified is not a
+        // condition here yet: requiring it is a separate change.
+        result.gpu = Some(verdict);
     }
 
     if result.status != QuoteVerificationStatus::Ok
@@ -1317,7 +1362,32 @@ mod platform_tests {
             fmspc: String::new(),
             chip_id: chip.to_string(),
             platform_from_quote: false,
+            gpu: None,
         }
+    }
+
+    #[test]
+    fn gpu_verdict_reads_the_servers_fields() {
+        let v = serde_json::json!({
+            "verified": true,
+            "measurementsVerified": true,
+            "status": "ok",
+            "message": "",
+            "gpuUuid": "GPU-1234",
+            "driver": "595.91.07",
+            "vbios": "96.00.AF.00.02",
+            "ccEnvironment": "PRODUCTION"
+        });
+        let g = GpuAttestationResult::from_json(&v);
+        assert!(g.verified && g.measurements_verified);
+        assert_eq!(g.gpu_uuid, "GPU-1234");
+        assert_eq!(g.driver, "595.91.07");
+        assert_eq!(g.vbios, "96.00.AF.00.02");
+        assert_eq!(g.cc_environment, "PRODUCTION");
+        // Anything but a JSON true is false.
+        let g = GpuAttestationResult::from_json(&serde_json::json!({"verified": "true", "measurementsVerified": 1}));
+        assert!(!g.verified && !g.measurements_verified);
+        assert_eq!(GpuAttestationResult::from_json(&serde_json::Value::Null), GpuAttestationResult::default());
     }
 
     const VECTOR: &str = include_str!("../../tests/vectors/ratls-v2/platform.json");

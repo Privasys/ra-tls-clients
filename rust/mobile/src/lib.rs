@@ -71,11 +71,33 @@ struct AttestationResult {
     /// quote_time of the evidence (minute precision), when attested.
     #[serde(skip_serializing_if = "Option::is_none")]
     quote_time: Option<String>,
+    /// The evidence family of the attested connection ("sgx", "tdx",
+    /// "tdx-gpu"), where `tee_type` names only the CPU TEE.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence_family: Option<String>,
+    /// The attestation server's GPU verdict, for tdx-gpu evidence verified
+    /// through it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<GpuResult>,
     cert_subject: String,
     cert_not_before: String,
     cert_not_after: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_oids: Vec<OidEntry>,
+}
+
+/// The GPU verdict as the wallet reads it (ratls_client::GpuAttestationResult).
+#[derive(serde::Serialize)]
+struct GpuResult {
+    verified: bool,
+    measurements_verified: bool,
+    status: String,
+    message: String,
+    error: String,
+    gpu_uuid: String,
+    driver: String,
+    vbios: String,
+    cc_environment: String,
 }
 
 #[derive(serde::Serialize)]
@@ -213,6 +235,18 @@ fn cert_info_to_result(info: &CertInfo, tee_type: Option<TeeType>) -> Attestatio
             .unwrap_or_default(),
         attestation: info.attestation.as_str().to_string(),
         quote_time: info.evidence.as_ref().map(|e| e.quote_time.clone()),
+        evidence_family: info.evidence.as_ref().map(|e| e.tee.clone()),
+        gpu: info.quote_verification.as_ref().and_then(|qv| qv.gpu.as_ref()).map(|g| GpuResult {
+            verified: g.verified,
+            measurements_verified: g.measurements_verified,
+            status: g.status.clone(),
+            message: g.message.clone(),
+            error: g.error.clone(),
+            gpu_uuid: g.gpu_uuid.clone(),
+            driver: g.driver.clone(),
+            vbios: g.vbios.clone(),
+            cc_environment: g.cc_environment.clone(),
+        }),
         cert_subject: info.subject.clone(),
         cert_not_before: info.not_before.clone(),
         cert_not_after: info.not_after.clone(),
