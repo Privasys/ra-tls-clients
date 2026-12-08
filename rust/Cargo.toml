@@ -12,13 +12,16 @@ name = "ratls_client"
 path = "src/ratls_client.rs"
 
 [dependencies]
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# aws-lc-rs: the provider rustls defaults to, with the hybrid post-quantum key
+# exchange X25519MLKEM768 offered first (prefer-post-quantum).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 rustls-pemfile = "2"
 webpki-roots = "1"
-ring = "0.17"
+aws-lc-rs = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x509-parser = "0.16"
 hex = "0.4"
-ureq = { version = "2", features = ["json"] }
+# ureq 3 on rustls with aws-lc-rs and the bundled roots, so ring is not built.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "json"] }
 base64 = "0.22"

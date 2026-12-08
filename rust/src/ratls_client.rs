@@ -23,7 +23,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use ring::digest;
+use aws_lc_rs::digest;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
@@ -1196,44 +1196,48 @@ fn verify_quote(
         body["allowedPlatformIds"] = serde_json::json!(allowed_platforms);
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(config.timeout_secs))
-        .build();
+    // An error status is read below as the service's answer, not as a
+    // transport failure.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(config.timeout_secs)))
+        .http_status_as_error(false)
+        .build()
+        .into();
 
     let mut request = agent.post(&config.endpoint);
     if let Some(ref key) = config.token {
-        request = request.set("Authorization", &format!("Bearer {}", key));
+        request = request.header("Authorization", &format!("Bearer {}", key));
     }
 
-    let resp = request.send_json(body).map_err(|e| {
-        match e {
-            // The service answered, but with an error status — a clear verdict.
-            ureq::Error::Status(code, resp) => {
-                let body = resp.into_string().unwrap_or_default();
-                VerifyError::new(
-                    VerifyErrorKind::AsRejected,
-                    format!(
-                        "quote verification failed: HTTP {} — {}",
-                        code,
-                        if body.is_empty() {
-                            "(empty body)".to_string()
-                        } else {
-                            body
-                        }
-                    ),
-                )
-            }
-            // Transport failure (DNS, connect, timeout, TLS) — no verdict.
-            other => VerifyError::new(
-                VerifyErrorKind::AsUnreachable,
-                format!("quote verification request failed: {}", other),
-            ),
-        }
+    // Transport failure (DNS, connect, timeout, TLS) — no verdict.
+    let mut resp = request.send_json(body).map_err(|e| {
+        VerifyError::new(
+            VerifyErrorKind::AsUnreachable,
+            format!("quote verification request failed: {}", e),
+        )
     })?;
+
+    // The service answered, but with an error status — a clear verdict.
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(VerifyError::new(
+            VerifyErrorKind::AsRejected,
+            format!(
+                "quote verification failed: HTTP {} — {}",
+                code,
+                if body.is_empty() {
+                    "(empty body)".to_string()
+                } else {
+                    body
+                }
+            ),
+        ));
+    }
 
     // A response we cannot interpret is not a verdict — treat as unreachable so
     // the caller offers a continue/bypass rather than a hard rejection.
-    let resp_body: serde_json::Value = resp.into_json().map_err(|e| {
+    let resp_body: serde_json::Value = resp.body_mut().read_json().map_err(|e| {
         VerifyError::new(
             VerifyErrorKind::AsUnreachable,
             format!("failed to parse quote verification response: {}", e),
@@ -1522,7 +1526,7 @@ pub mod fleet {
 
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::client::WebPkiServerVerifier;
-    use rustls::crypto::ring::default_provider;
+    use rustls::crypto::aws_lc_rs::default_provider;
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{CertificateError, DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
 
@@ -2078,7 +2082,7 @@ impl RaTlsClient {
             context: None,
         };
         if mode == AttestationMode::Challenge {
-            use ring::rand::{SecureRandom, SystemRandom};
+            use aws_lc_rs::rand::{SecureRandom, SystemRandom};
             let mut ctx = [0u8; CONTEXT_LEN];
             match self.context {
                 Some(fixed) => ctx = fixed,

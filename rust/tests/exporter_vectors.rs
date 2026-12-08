@@ -4,7 +4,7 @@
 //! for the recorded `exporter_master_secret` derives the same binding as every
 //! other SDK.
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -27,8 +27,8 @@ struct File {
 
 fn hash_of(alg: hmac::Algorithm, data: &[u8]) -> Vec<u8> {
     let d = match alg {
-        a if a == hmac::HMAC_SHA256 => ring::digest::digest(&ring::digest::SHA256, data),
-        _ => ring::digest::digest(&ring::digest::SHA384, data),
+        a if a == hmac::HMAC_SHA256 => aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data),
+        _ => aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, data),
     };
     d.as_ref().to_vec()
 }

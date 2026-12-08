@@ -13,7 +13,7 @@
 use std::io::{self, Read, Write};
 
 use base64::Engine;
-use ring::digest;
+use aws_lc_rs::digest;
 use serde::{Deserialize, Serialize};
 
 use crate::{detect_sgx_format, sev_snp_report, sgx_offsets, tdx_quote, TeeType};
