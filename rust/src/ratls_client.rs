@@ -1176,6 +1176,133 @@ fn verify_quote(
     allowed_platforms: &[String],
     tee: &str,
 ) -> Result<QuoteVerificationResult, VerifyError> {
+    verify_quote_with(quote_raw, gpu_evidence, config, allowed_platforms, tee, webpki_roots_store())
+}
+
+/// The roots the attestation server's certificate must chain to: the
+/// Mozilla set bundled by webpki-roots.
+fn webpki_roots_store() -> rustls::RootCertStore {
+    rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
+/// An https endpoint split into host, port and path. Anything but https,
+/// or with user information, is refused.
+fn parse_https_endpoint(url: &str) -> Result<(String, u16, String), String> {
+    let refuse = || format!("the attestation server endpoint must be an https URL: {url:?}");
+    let rest = url.strip_prefix("https://").ok_or_else(refuse)?;
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], &rest[i..]),
+        Some(_) => return Err(refuse()),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') || path.contains('#') {
+        return Err(refuse());
+    }
+    let port_of = |p: &str| p.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(refuse);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, r) = v6.split_once(']').ok_or_else(refuse)?;
+        let port = match r.strip_prefix(':') {
+            Some(p) => port_of(p)?,
+            None if r.is_empty() => 443,
+            None => return Err(refuse()),
+        };
+        (h, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, port_of(p)?),
+            None => (authority, 443),
+        }
+    };
+    if host.is_empty() || path.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(refuse());
+    }
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+/// POST `body` to the attestation server and read its answer: TLS 1.3 only,
+/// on rustls with aws-lc-rs, the certificate checked against `roots` for the
+/// endpoint's host, and no redirect ever followed. Returns the HTTP status
+/// and body; any failure to get them is AsUnreachable, a bad endpoint Config.
+fn post_to_attestation_server(
+    endpoint: &str,
+    token: Option<&str>,
+    body: &[u8],
+    timeout: std::time::Duration,
+    roots: rustls::RootCertStore,
+) -> Result<(u16, Vec<u8>), VerifyError> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let config_err = |m: String| VerifyError::new(VerifyErrorKind::Config, m);
+    let unreachable = |m: String| {
+        VerifyError::new(
+            VerifyErrorKind::AsUnreachable,
+            format!("quote verification request failed: {m}"),
+        )
+    };
+    let (host, port, path) = parse_https_endpoint(endpoint).map_err(config_err)?;
+    if token.is_some_and(|t| t.chars().any(|c| c.is_control())) {
+        return Err(config_err("the attestation server token holds a control character".into()));
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .map_err(|e| config_err(e.to_string()))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(host.clone())
+        .map_err(|e| config_err(format!("attestation server host {host:?}: {e}")))?;
+
+    let mut sock = None;
+    let mut last = None;
+    for addr in (host.as_str(), port).to_socket_addrs().map_err(|e| unreachable(e.to_string()))? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                sock = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let sock = sock.ok_or_else(|| {
+        unreachable(last.map_or_else(|| format!("{host}: no address"), |e| e.to_string()))
+    })?;
+    sock.set_read_timeout(Some(timeout)).map_err(|e| unreachable(e.to_string()))?;
+    sock.set_write_timeout(Some(timeout)).map_err(|e| unreachable(e.to_string()))?;
+    let conn = rustls::ClientConnection::new(Arc::new(tls), name).map_err(|e| unreachable(e.to_string()))?;
+    let mut stream = rustls::StreamOwned::new(conn, sock);
+
+    let host_header = match (host.contains(':'), port) {
+        (true, 443) => format!("[{host}]"),
+        (true, p) => format!("[{host}]:{p}"),
+        (false, 443) => host.clone(),
+        (false, p) => format!("{host}:{p}"),
+    };
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    if let Some(t) = token {
+        head.push_str(&format!("Authorization: Bearer {t}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.write_all(body))
+        .and_then(|_| stream.flush())
+        .map_err(|e| unreachable(e.to_string()))?;
+    read_http_response(&mut stream).map_err(|e| unreachable(e.to_string()))
+}
+
+fn verify_quote_with(
+    quote_raw: &[u8],
+    gpu_evidence: Option<&[u8]>,
+    config: &QuoteVerificationConfig,
+    allowed_platforms: &[String],
+    tee: &str,
+    roots: rustls::RootCertStore,
+) -> Result<QuoteVerificationResult, VerifyError> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     // Combined CPU + NVIDIA GPU attestation: the server verifies both the TDX
@@ -1196,31 +1323,22 @@ fn verify_quote(
         body["allowedPlatformIds"] = serde_json::json!(allowed_platforms);
     }
 
-    // An error status is read below as the service's answer, not as a
-    // transport failure.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(config.timeout_secs)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let request = serde_json::to_vec(&body)
+        .map_err(|e| VerifyError::new(VerifyErrorKind::Config, e.to_string()))?;
+    // Transport failure (DNS, connect, timeout, TLS, certificate) — no verdict.
+    let (code, resp_raw) = post_to_attestation_server(
+        &config.endpoint,
+        config.token.as_deref(),
+        &request,
+        std::time::Duration::from_secs(config.timeout_secs),
+        roots,
+    )?;
 
-    let mut request = agent.post(&config.endpoint);
-    if let Some(ref key) = config.token {
-        request = request.header("Authorization", &format!("Bearer {}", key));
-    }
-
-    // Transport failure (DNS, connect, timeout, TLS) — no verdict.
-    let mut resp = request.send_json(body).map_err(|e| {
-        VerifyError::new(
-            VerifyErrorKind::AsUnreachable,
-            format!("quote verification request failed: {}", e),
-        )
-    })?;
-
-    // The service answered, but with an error status — a clear verdict.
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+    // The service answered, but with an error status — a clear verdict. A
+    // redirect is one too, and is never followed: the verdict comes from the
+    // configured host alone.
+    if !(200..300).contains(&code) {
+        let body = String::from_utf8_lossy(&resp_raw).into_owned();
         return Err(VerifyError::new(
             VerifyErrorKind::AsRejected,
             format!(
@@ -1237,7 +1355,7 @@ fn verify_quote(
 
     // A response we cannot interpret is not a verdict — treat as unreachable so
     // the caller offers a continue/bypass rather than a hard rejection.
-    let resp_body: serde_json::Value = resp.body_mut().read_json().map_err(|e| {
+    let resp_body: serde_json::Value = serde_json::from_slice(&resp_raw).map_err(|e| {
         VerifyError::new(
             VerifyErrorKind::AsUnreachable,
             format!("failed to parse quote verification response: {}", e),
@@ -1498,6 +1616,162 @@ mod platform_tests {
 // ---------------------------------------------------------------------------
 
 /// Find the `\r\n\r\n` header/body separator in a byte buffer.
+/// Read one HTTP/1.1 response (status and body) from `stream`, with
+/// Content-Length, chunked or close-delimited framing.
+fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+
+    // Read until \r\n\r\n
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "connection closed before HTTP headers",
+            ));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = find_header_end(&buf) {
+            header_end = pos;
+            break;
+        }
+    }
+
+    let header_section = std::str::from_utf8(&buf[..header_end])
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+    // Parse status
+    let status_line = header_section.lines().next().unwrap_or("");
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    // Parse the framing headers (names are case-insensitive, RFC 9112).
+    // Transfer-Encoding matters as much as Content-Length: Go's http
+    // server only sets Content-Length for responses that fit its 2 KiB
+    // buffer and CHUNKS anything larger, so ignoring chunked framing
+    // silently truncated every response over ~2 KiB to an empty body
+    // (the wallet's "empty drive" bug, 2026-07-31).
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    let mut connection_close = false;
+    for line in header_section.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("Content-Length") {
+            content_length = value.parse().ok();
+        } else if name.eq_ignore_ascii_case("Transfer-Encoding") {
+            chunked = value.to_ascii_lowercase().contains("chunked");
+        } else if name.eq_ignore_ascii_case("Connection") {
+            connection_close = value.eq_ignore_ascii_case("close");
+        }
+    }
+
+    let body_start = header_end + 4;
+    let mut rest = if body_start < buf.len() {
+        buf[body_start..].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    if chunked {
+        let body = decode_chunked(stream, &mut rest, &mut tmp)?;
+        return Ok((status_code, body));
+    }
+
+    let mut body = rest;
+    match content_length {
+        Some(len) => {
+            while body.len() < len {
+                let n = stream.read(&mut tmp)?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&tmp[..n]);
+            }
+            body.truncate(len);
+        }
+        None => {
+            // Without Content-Length or chunked framing, a body exists
+            // only when the server ends it by closing the connection
+            // (RFC 9112 §6.3); otherwise (204, HEAD, ...) there is none.
+            if connection_close {
+                loop {
+                    let n = stream.read(&mut tmp)?;
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&tmp[..n]);
+                }
+            } else {
+                body.clear();
+            }
+        }
+    }
+
+    Ok((status_code, body))
+}
+
+/// Decode a chunked transfer coding (RFC 9112 §7.1): hex size line,
+/// chunk data, CRLF, repeated until the terminal zero-size chunk.
+/// `rest` holds bytes already read past the headers. Trailer fields
+/// are not expected from our servers and are left unread.
+fn decode_chunked<S: Read>(stream: &mut S, rest: &mut Vec<u8>, tmp: &mut [u8]) -> io::Result<Vec<u8>> {
+    fn find_crlf(hay: &[u8]) -> Option<usize> {
+        hay.windows(2).position(|w| w == b"\r\n")
+    }
+    let mut body = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        // Buffer a complete size line.
+        let line_end = loop {
+            if let Some(i) = find_crlf(&rest[pos..]) {
+                break pos + i;
+            }
+            let n = stream.read(tmp)?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed inside chunked body",
+                ));
+            }
+            rest.extend_from_slice(&tmp[..n]);
+        };
+        let size_str = std::str::from_utf8(&rest[pos..line_end])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let size_hex = size_str.trim().split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid chunk size line {size_str:?}"),
+            )
+        })?;
+        pos = line_end + 2;
+        // Buffer the chunk data plus its trailing CRLF.
+        while rest.len() < pos + size + 2 {
+            let n = stream.read(tmp)?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed inside chunked body",
+                ));
+            }
+            rest.extend_from_slice(&tmp[..n]);
+        }
+        if size == 0 {
+            return Ok(body);
+        }
+        body.extend_from_slice(&rest[pos..pos + size]);
+        pos += size + 2;
+    }
+}
+
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -2442,157 +2716,7 @@ impl RaTlsClient {
     }
 
     fn recv_http_response(&mut self) -> io::Result<(u16, Vec<u8>)> {
-        let mut buf = Vec::with_capacity(4096);
-        let mut tmp = [0u8; 4096];
-
-        // Read until \r\n\r\n
-        let header_end;
-        loop {
-            let n = self.stream.read(&mut tmp)?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    "connection closed before HTTP headers",
-                ));
-            }
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = find_header_end(&buf) {
-                header_end = pos;
-                break;
-            }
-        }
-
-        let header_section = std::str::from_utf8(&buf[..header_end])
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        // Parse status
-        let status_line = header_section.lines().next().unwrap_or("");
-        let status_code: u16 = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-
-        // Parse the framing headers (names are case-insensitive, RFC 9112).
-        // Transfer-Encoding matters as much as Content-Length: Go's http
-        // server only sets Content-Length for responses that fit its 2 KiB
-        // buffer and CHUNKS anything larger, so ignoring chunked framing
-        // silently truncated every response over ~2 KiB to an empty body
-        // (the wallet's "empty drive" bug, 2026-07-31).
-        let mut content_length: Option<usize> = None;
-        let mut chunked = false;
-        let mut connection_close = false;
-        for line in header_section.lines().skip(1) {
-            let Some((name, value)) = line.split_once(':') else {
-                continue;
-            };
-            let value = value.trim();
-            if name.eq_ignore_ascii_case("Content-Length") {
-                content_length = value.parse().ok();
-            } else if name.eq_ignore_ascii_case("Transfer-Encoding") {
-                chunked = value.to_ascii_lowercase().contains("chunked");
-            } else if name.eq_ignore_ascii_case("Connection") {
-                connection_close = value.eq_ignore_ascii_case("close");
-            }
-        }
-
-        let body_start = header_end + 4;
-        let mut rest = if body_start < buf.len() {
-            buf[body_start..].to_vec()
-        } else {
-            Vec::new()
-        };
-
-        if chunked {
-            let body = self.decode_chunked(&mut rest, &mut tmp)?;
-            return Ok((status_code, body));
-        }
-
-        let mut body = rest;
-        match content_length {
-            Some(len) => {
-                while body.len() < len {
-                    let n = self.stream.read(&mut tmp)?;
-                    if n == 0 {
-                        break;
-                    }
-                    body.extend_from_slice(&tmp[..n]);
-                }
-                body.truncate(len);
-            }
-            None => {
-                // Without Content-Length or chunked framing, a body exists
-                // only when the server ends it by closing the connection
-                // (RFC 9112 §6.3); otherwise (204, HEAD, ...) there is none.
-                if connection_close {
-                    loop {
-                        let n = self.stream.read(&mut tmp)?;
-                        if n == 0 {
-                            break;
-                        }
-                        body.extend_from_slice(&tmp[..n]);
-                    }
-                } else {
-                    body.clear();
-                }
-            }
-        }
-
-        Ok((status_code, body))
-    }
-
-    /// Decode a chunked transfer coding (RFC 9112 §7.1): hex size line,
-    /// chunk data, CRLF, repeated until the terminal zero-size chunk.
-    /// `rest` holds bytes already read past the headers. Trailer fields
-    /// are not expected from our servers and are left unread.
-    fn decode_chunked(&mut self, rest: &mut Vec<u8>, tmp: &mut [u8]) -> io::Result<Vec<u8>> {
-        fn find_crlf(hay: &[u8]) -> Option<usize> {
-            hay.windows(2).position(|w| w == b"\r\n")
-        }
-        let mut body = Vec::new();
-        let mut pos = 0usize;
-        loop {
-            // Buffer a complete size line.
-            let line_end = loop {
-                if let Some(i) = find_crlf(&rest[pos..]) {
-                    break pos + i;
-                }
-                let n = self.stream.read(tmp)?;
-                if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "connection closed inside chunked body",
-                    ));
-                }
-                rest.extend_from_slice(&tmp[..n]);
-            };
-            let size_str = std::str::from_utf8(&rest[pos..line_end])
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let size_hex = size_str.trim().split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size_hex, 16).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid chunk size line {size_str:?}"),
-                )
-            })?;
-            pos = line_end + 2;
-            // Buffer the chunk data plus its trailing CRLF.
-            while rest.len() < pos + size + 2 {
-                let n = self.stream.read(tmp)?;
-                if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "connection closed inside chunked body",
-                    ));
-                }
-                rest.extend_from_slice(&tmp[..n]);
-            }
-            if size == 0 {
-                return Ok(body);
-            }
-            body.extend_from_slice(&rest[pos..pos + size]);
-            pos += size + 2;
-        }
+        read_http_response(&mut self.stream)
     }
 
     /// GET /healthz — liveness probe (no auth).
@@ -3559,5 +3683,171 @@ pub mod dependencies {
                 "expected fail-closed when peer has no app-id"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod attestation_server_transport {
+    //! The attestation server's verdict comes over TLS 1.3 from the
+    //! configured host alone: a redirect is an answer, never followed, and a
+    //! certificate that does not chain to the roots is no answer at all.
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const INT: &str = include_str!("../tests/certs/test-intermediate.pem");
+    const LEAF: &str = include_str!("../tests/certs/test-leaf.pem");
+    const KEY: &str = include_str!("../tests/certs/test-leaf-key.pem");
+    const OK_ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"OK\"}";
+
+    /// The test chain's intermediate as the only root.
+    fn test_roots() -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        for c in rustls_pemfile::certs(&mut INT.as_bytes()) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        roots
+    }
+
+    /// A TLS 1.3 server on 127.0.0.1 with the test chain, answering every
+    /// request with `answer`. Counts the requests it read.
+    fn serve(answer: String) -> (u16, Arc<AtomicUsize>) {
+        let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut KEY.as_bytes()).unwrap().unwrap();
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(sock) = sock else { continue };
+                let conn = rustls::ServerConnection::new(cfg.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, sock);
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let complete = loop {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => break false,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                    if let Some(end) = find_header_end(&req) {
+                        let head = String::from_utf8_lossy(&req[..end]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if req.len() >= end + 4 + len {
+                            break true;
+                        }
+                    }
+                };
+                if !complete {
+                    continue;
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = tls.write_all(answer.as_bytes());
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        (port, hits)
+    }
+
+    fn config(port: u16) -> QuoteVerificationConfig {
+        QuoteVerificationConfig {
+            endpoint: format!("https://127.0.0.1:{port}/verify"),
+            token: None,
+            accepted_statuses: Vec::new(),
+            enforce_tcb_status: false,
+            acceptable_tcb_statuses: Vec::new(),
+            timeout_secs: 5,
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_a_verdict_and_never_followed() {
+        let (elsewhere, elsewhere_hits) = serve(OK_ANSWER.to_string());
+        let (port, hits) = serve(format!(
+            "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:{elsewhere}/verify\r\nContent-Length: 0\r\n\r\n"
+        ));
+        let err = verify_quote_with(b"quote", None, &config(port), &[], "tdx", test_roots()).unwrap_err();
+        assert_eq!(err.kind, VerifyErrorKind::AsRejected, "{err:?}");
+        assert!(err.message.contains("HTTP 302"), "{}", err.message);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(elsewhere_hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+    }
+
+    #[test]
+    fn a_certificate_outside_the_roots_is_no_verdict() {
+        let (port, hits) = serve(OK_ANSWER.to_string());
+        // The real roots: the test chain is not in them.
+        let err = verify_quote_with(b"quote", None, &config(port), &[], "tdx", webpki_roots_store()).unwrap_err();
+        assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
+        assert!(err.message.to_ascii_lowercase().contains("certificate"), "{}", err.message);
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a request was sent over an untrusted connection");
+    }
+
+    #[test]
+    fn the_answer_comes_back_from_a_trusted_host() {
+        let (port, hits) = serve(OK_ANSWER.to_string());
+        let (code, body) = post_to_attestation_server(
+            &config(port).endpoint,
+            Some("token"),
+            b"{}",
+            std::time::Duration::from_secs(5),
+            test_roots(),
+        )
+        .unwrap();
+        assert_eq!((code, body.as_slice()), (200, &b"{\"status\":\"OK\"}"[..]));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_endpoint_must_be_https() {
+        assert_eq!(
+            parse_https_endpoint("https://as.privasys.org/verify").unwrap(),
+            ("as.privasys.org".to_string(), 443, "/verify".to_string())
+        );
+        assert_eq!(
+            parse_https_endpoint("https://127.0.0.1:8443").unwrap(),
+            ("127.0.0.1".to_string(), 8443, "/".to_string())
+        );
+        assert_eq!(
+            parse_https_endpoint("https://[::1]:9/v").unwrap(),
+            ("::1".to_string(), 9, "/v".to_string())
+        );
+        for bad in [
+            "http://as.privasys.org/verify",
+            "https://user@as.privasys.org/verify",
+            "https://as.privasys.org:0/verify",
+            "https://as.privasys.org:x/verify",
+            "https:///verify",
+            "https://as.privasys.org/ver ify",
+            "https://as.privasys.org?x=1",
+        ] {
+            assert!(parse_https_endpoint(bad).is_err(), "{bad} accepted");
+        }
+        let err = post_to_attestation_server(
+            "https://127.0.0.1:1/verify",
+            Some("a\r\nX: y"),
+            b"{}",
+            std::time::Duration::from_secs(1),
+            test_roots(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, VerifyErrorKind::Config);
     }
 }

@@ -22,6 +22,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x509-parser = "0.16"
 hex = "0.4"
-# ureq 3 on rustls with aws-lc-rs and the bundled roots, so ring is not built.
-ureq = { version = "3.6", default-features = false, features = ["rustls", "json"] }
 base64 = "0.22"
