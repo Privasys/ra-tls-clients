@@ -12,8 +12,8 @@
 
 use std::io::{self, Read, Write};
 
-use base64::Engine;
 use aws_lc_rs::digest;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::{detect_sgx_format, sev_snp_report, sgx_offsets, tdx_quote, TeeType};

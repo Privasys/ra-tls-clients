@@ -236,17 +236,21 @@ fn cert_info_to_result(info: &CertInfo, tee_type: Option<TeeType>) -> Attestatio
         attestation: info.attestation.as_str().to_string(),
         quote_time: info.evidence.as_ref().map(|e| e.quote_time.clone()),
         evidence_family: info.evidence.as_ref().map(|e| e.tee.clone()),
-        gpu: info.quote_verification.as_ref().and_then(|qv| qv.gpu.as_ref()).map(|g| GpuResult {
-            verified: g.verified,
-            measurements_verified: g.measurements_verified,
-            status: g.status.clone(),
-            message: g.message.clone(),
-            error: g.error.clone(),
-            gpu_uuid: g.gpu_uuid.clone(),
-            driver: g.driver.clone(),
-            vbios: g.vbios.clone(),
-            cc_environment: g.cc_environment.clone(),
-        }),
+        gpu: info
+            .quote_verification
+            .as_ref()
+            .and_then(|qv| qv.gpu.as_ref())
+            .map(|g| GpuResult {
+                verified: g.verified,
+                measurements_verified: g.measurements_verified,
+                status: g.status.clone(),
+                message: g.message.clone(),
+                error: g.error.clone(),
+                gpu_uuid: g.gpu_uuid.clone(),
+                driver: g.driver.clone(),
+                vbios: g.vbios.clone(),
+                cc_environment: g.cc_environment.clone(),
+            }),
         cert_subject: info.subject.clone(),
         cert_not_before: info.not_before.clone(),
         cert_not_after: info.not_after.clone(),

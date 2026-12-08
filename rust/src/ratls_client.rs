@@ -1176,7 +1176,14 @@ fn verify_quote(
     allowed_platforms: &[String],
     tee: &str,
 ) -> Result<QuoteVerificationResult, VerifyError> {
-    verify_quote_with(quote_raw, gpu_evidence, config, allowed_platforms, tee, webpki_roots_store())
+    verify_quote_with(
+        quote_raw,
+        gpu_evidence,
+        config,
+        allowed_platforms,
+        tee,
+        webpki_roots_store(),
+    )
 }
 
 /// The roots the attestation server's certificate must chain to: the
@@ -1242,7 +1249,9 @@ fn post_to_attestation_server(
     };
     let (host, port, path) = parse_https_endpoint(endpoint).map_err(config_err)?;
     if token.is_some_and(|t| t.chars().any(|c| c.is_control())) {
-        return Err(config_err("the attestation server token holds a control character".into()));
+        return Err(config_err(
+            "the attestation server token holds a control character".into(),
+        ));
     }
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
@@ -1258,7 +1267,10 @@ fn post_to_attestation_server(
     let until = std::time::Instant::now() + timeout;
     let mut sock = None;
     let mut last = None;
-    for addr in (host.as_str(), port).to_socket_addrs().map_err(|e| unreachable(e.to_string()))? {
+    for addr in (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| unreachable(e.to_string()))?
+    {
         let left = match until.checked_duration_since(std::time::Instant::now()) {
             Some(d) if !d.is_zero() => d,
             _ => break,
@@ -1272,9 +1284,13 @@ fn post_to_attestation_server(
         }
     }
     let sock = sock.ok_or_else(|| {
-        unreachable(last.map_or_else(|| format!("{host}: no address within the deadline"), |e| e.to_string()))
+        unreachable(last.map_or_else(
+            || format!("{host}: no address within the deadline"),
+            |e| e.to_string(),
+        ))
     })?;
-    let conn = rustls::ClientConnection::new(Arc::new(tls), name).map_err(|e| unreachable(e.to_string()))?;
+    let conn = rustls::ClientConnection::new(Arc::new(tls), name)
+        .map_err(|e| unreachable(e.to_string()))?;
     let mut stream = rustls::StreamOwned::new(conn, Deadline { inner: sock, until });
 
     let host_header = match (host.contains(':'), port) {
@@ -1296,7 +1312,8 @@ fn post_to_attestation_server(
         .and_then(|_| stream.write_all(body))
         .and_then(|_| stream.flush())
         .map_err(|e| unreachable(e.to_string()))?;
-    read_http_response(&mut stream, ATTESTATION_SERVER_RESPONSE_LIMITS).map_err(|e| unreachable(e.to_string()))
+    read_http_response(&mut stream, ATTESTATION_SERVER_RESPONSE_LIMITS)
+        .map_err(|e| unreachable(e.to_string()))
 }
 
 /// A socket that reads and writes only until `until`: each call waits at
@@ -1550,9 +1567,14 @@ mod platform_tests {
         assert_eq!(g.vbios, "96.00.AF.00.02");
         assert_eq!(g.cc_environment, "PRODUCTION");
         // Anything but a JSON true is false.
-        let g = GpuAttestationResult::from_json(&serde_json::json!({"verified": "true", "measurementsVerified": 1}));
+        let g = GpuAttestationResult::from_json(
+            &serde_json::json!({"verified": "true", "measurementsVerified": 1}),
+        );
         assert!(!g.verified && !g.measurements_verified);
-        assert_eq!(GpuAttestationResult::from_json(&serde_json::Value::Null), GpuAttestationResult::default());
+        assert_eq!(
+            GpuAttestationResult::from_json(&serde_json::Value::Null),
+            GpuAttestationResult::default()
+        );
     }
 
     const VECTOR: &str = include_str!("../../tests/vectors/ratls-v2/platform.json");
@@ -1690,7 +1712,10 @@ fn too_large(what: &str, limit: usize) -> io::Error {
 
 /// Read one HTTP/1.1 response (status and body) from `stream`, with
 /// Content-Length, chunked or close-delimited framing, within `limits`.
-fn read_http_response<S: Read>(stream: &mut S, limits: ResponseLimits) -> io::Result<(u16, Vec<u8>)> {
+fn read_http_response<S: Read>(
+    stream: &mut S,
+    limits: ResponseLimits,
+) -> io::Result<(u16, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
 
@@ -3821,7 +3846,9 @@ mod attestation_server_transport {
         let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let key = rustls_pemfile::private_key(&mut KEY.as_bytes()).unwrap().unwrap();
+        let key = rustls_pemfile::private_key(&mut KEY.as_bytes())
+            .unwrap()
+            .unwrap();
         let cfg = Arc::new(
             rustls::ServerConfig::builder_with_provider(Arc::new(
                 rustls::crypto::aws_lc_rs::default_provider(),
@@ -3901,21 +3928,42 @@ mod attestation_server_transport {
         let (port, hits) = serve(format!(
             "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:{elsewhere}/verify\r\nContent-Length: 0\r\n\r\n"
         ));
-        let err = verify_quote_with(b"quote", None, &config(port), &[], "tdx", test_roots()).unwrap_err();
+        let err =
+            verify_quote_with(b"quote", None, &config(port), &[], "tdx", test_roots()).unwrap_err();
         assert_eq!(err.kind, VerifyErrorKind::AsRejected, "{err:?}");
         assert!(err.message.contains("HTTP 302"), "{}", err.message);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        assert_eq!(elsewhere_hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+        assert_eq!(
+            elsewhere_hits.load(Ordering::SeqCst),
+            0,
+            "the redirect was followed"
+        );
     }
 
     #[test]
     fn a_certificate_outside_the_roots_is_no_verdict() {
         let (port, hits) = serve(OK_ANSWER.to_string());
         // The real roots: the test chain is not in them.
-        let err = verify_quote_with(b"quote", None, &config(port), &[], "tdx", webpki_roots_store()).unwrap_err();
+        let err = verify_quote_with(
+            b"quote",
+            None,
+            &config(port),
+            &[],
+            "tdx",
+            webpki_roots_store(),
+        )
+        .unwrap_err();
         assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
-        assert!(err.message.to_ascii_lowercase().contains("certificate"), "{}", err.message);
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "a request was sent over an untrusted connection");
+        assert!(
+            err.message.to_ascii_lowercase().contains("certificate"),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "a request was sent over an untrusted connection"
+        );
     }
 
     #[test]
@@ -3946,15 +3994,28 @@ mod attestation_server_transport {
     #[test]
     fn an_answer_larger_than_the_limits_is_no_verdict() {
         let answers = [
-            ("body", "HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n".to_string()),
-            ("body", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n".to_string()),
-            ("header", format!("HTTP/1.1 200 OK\r\nX-Pad: {}\r\n\r\n", "a".repeat(70 << 10))),
+            (
+                "body",
+                "HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n".to_string(),
+            ),
+            (
+                "body",
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n".to_string(),
+            ),
+            (
+                "header",
+                format!("HTTP/1.1 200 OK\r\nX-Pad: {}\r\n\r\n", "a".repeat(70 << 10)),
+            ),
         ];
         for (what, answer) in answers {
             let (port, _) = serve(answer);
             let err = post(port, 5).unwrap_err();
             assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
-            assert!(err.message.contains(&format!("{what} larger than")), "{}", err.message);
+            assert!(
+                err.message.contains(&format!("{what} larger than")),
+                "{}",
+                err.message
+            );
         }
     }
 
@@ -3962,12 +4023,19 @@ mod attestation_server_transport {
     fn a_server_sending_a_byte_at_a_time_meets_the_deadline() {
         // Every byte arrives well within any per-read timer; the whole answer
         // would take over 10 s.
-        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{}", "a".repeat(500));
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{}",
+            "a".repeat(500)
+        );
         let (port, _) = serve_paced(answer, Some(std::time::Duration::from_millis(20)));
         let started = std::time::Instant::now();
         let err = post(port, 1).unwrap_err();
         assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(3), "took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
