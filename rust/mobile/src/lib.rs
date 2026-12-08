@@ -116,6 +116,12 @@ struct ErrorResult {
     /// error. Omitted only for the legacy `json_error` path.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
+    /// The evidence family the enclave presented ("tdx-gpu", ...), when its
+    /// evidence was fetched before the verification failed. Unverified: it
+    /// only lets a caller refuse a GPU enclave the attestation service could
+    /// not vouch for, rather than offer to continue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence_family: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +280,7 @@ fn json_error(msg: &str) -> *mut c_char {
     let result = ErrorResult {
         error: msg.to_string(),
         kind: None,
+        evidence_family: None,
     };
     to_c_string(
         &serde_json::to_string(&result)
@@ -284,9 +291,15 @@ fn json_error(msg: &str) -> *mut c_char {
 /// Like [`json_error`] but tags the failure with a stable [`ErrorResult::kind`]
 /// so the caller can branch its recovery UX.
 fn json_error_kind(msg: &str, kind: &str) -> *mut c_char {
+    json_error_kind_family(msg, kind, None)
+}
+
+/// Like [`json_error_kind`], with the evidence family the enclave presented.
+fn json_error_kind_family(msg: &str, kind: &str, evidence_family: Option<String>) -> *mut c_char {
     let result = ErrorResult {
         error: msg.to_string(),
         kind: Some(kind.to_string()),
+        evidence_family,
     };
     to_c_string(
         &serde_json::to_string(&result)
@@ -457,7 +470,11 @@ pub unsafe extern "C" fn ratls_verify(
             let result = cert_info_to_result(&verified_info, Some(policy.tee));
             to_c_string(&serde_json::to_string(&result).unwrap_or_default())
         }
-        Err(e) => json_error_kind(&e.message, e.kind.as_str()),
+        Err(e) => json_error_kind_family(
+            &e.message,
+            e.kind.as_str(),
+            client.evidence().map(|ev| ev.tee.clone()),
+        ),
     }
 }
 
@@ -1136,5 +1153,37 @@ mod app_id_tests {
         let none =
             refused(c"{\"attestation\":\"none\",\"app_id\":\"11111111222243338444555555555555\"}");
         assert!(none.contains("needs an attested connection"), "{none}");
+    }
+}
+
+#[cfg(test)]
+mod error_family_tests {
+    use super::*;
+
+    fn take(ptr: *mut c_char) -> serde_json::Value {
+        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .unwrap()
+            .to_string();
+        unsafe { ratls_free_string(ptr) };
+        serde_json::from_str(&s).unwrap()
+    }
+
+    #[test]
+    fn a_failed_verification_names_the_evidence_family_when_known() {
+        let v = take(json_error_kind_family(
+            "service down",
+            "as_unreachable",
+            Some("tdx-gpu".into()),
+        ));
+        assert_eq!(v["kind"], "as_unreachable");
+        assert_eq!(v["evidence_family"], "tdx-gpu");
+        let v = take(json_error_kind("no route", "connection"));
+        assert!(v.get("evidence_family").is_none(), "{v}");
+        let v = take(json_error("bad"));
+        assert!(
+            v.get("evidence_family").is_none() && v.get("kind").is_none(),
+            "{v}"
+        );
     }
 }
