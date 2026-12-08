@@ -1254,10 +1254,16 @@ fn post_to_attestation_server(
     let name = rustls::pki_types::ServerName::try_from(host.clone())
         .map_err(|e| config_err(format!("attestation server host {host:?}: {e}")))?;
 
+    // One deadline for the whole exchange, connecting included.
+    let until = std::time::Instant::now() + timeout;
     let mut sock = None;
     let mut last = None;
     for addr in (host.as_str(), port).to_socket_addrs().map_err(|e| unreachable(e.to_string()))? {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        let left = match until.checked_duration_since(std::time::Instant::now()) {
+            Some(d) if !d.is_zero() => d,
+            _ => break,
+        };
+        match TcpStream::connect_timeout(&addr, left) {
             Ok(s) => {
                 sock = Some(s);
                 break;
@@ -1266,12 +1272,10 @@ fn post_to_attestation_server(
         }
     }
     let sock = sock.ok_or_else(|| {
-        unreachable(last.map_or_else(|| format!("{host}: no address"), |e| e.to_string()))
+        unreachable(last.map_or_else(|| format!("{host}: no address within the deadline"), |e| e.to_string()))
     })?;
-    sock.set_read_timeout(Some(timeout)).map_err(|e| unreachable(e.to_string()))?;
-    sock.set_write_timeout(Some(timeout)).map_err(|e| unreachable(e.to_string()))?;
     let conn = rustls::ClientConnection::new(Arc::new(tls), name).map_err(|e| unreachable(e.to_string()))?;
-    let mut stream = rustls::StreamOwned::new(conn, sock);
+    let mut stream = rustls::StreamOwned::new(conn, Deadline { inner: sock, until });
 
     let host_header = match (host.contains(':'), port) {
         (true, 443) => format!("[{host}]"),
@@ -1292,7 +1296,46 @@ fn post_to_attestation_server(
         .and_then(|_| stream.write_all(body))
         .and_then(|_| stream.flush())
         .map_err(|e| unreachable(e.to_string()))?;
-    read_http_response(&mut stream).map_err(|e| unreachable(e.to_string()))
+    read_http_response(&mut stream, ATTESTATION_SERVER_RESPONSE_LIMITS).map_err(|e| unreachable(e.to_string()))
+}
+
+/// A socket that reads and writes only until `until`: each call waits at
+/// most for the time left, so a server sending a byte at a time cannot keep
+/// the exchange going past the deadline.
+struct Deadline {
+    inner: TcpStream,
+    until: std::time::Instant,
+}
+
+impl Deadline {
+    fn left(&self) -> io::Result<std::time::Duration> {
+        match self.until.checked_duration_since(std::time::Instant::now()) {
+            Some(d) if !d.is_zero() => Ok(d),
+            _ => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the attestation server did not answer within the deadline",
+            )),
+        }
+    }
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.inner.set_read_timeout(Some(left))?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for Deadline {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self.left()?;
+        self.inner.set_write_timeout(Some(left))?;
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 fn verify_quote_with(
@@ -1615,10 +1658,39 @@ mod platform_tests {
 //  HTTP response parsing helpers
 // ---------------------------------------------------------------------------
 
-/// Find the `\r\n\r\n` header/body separator in a byte buffer.
+/// How large one HTTP response may be, so a misbehaving server cannot make
+/// the reader hold more than this in memory.
+#[derive(Clone, Copy, Debug)]
+struct ResponseLimits {
+    /// The status line and header fields, with their final blank line.
+    header: usize,
+    /// The body, after any chunked framing is removed.
+    body: usize,
+}
+
+/// An enclave's responses: bounded headers; the body is whatever the app
+/// sends (a Drive file, for one), as before.
+const ENCLAVE_RESPONSE_LIMITS: ResponseLimits = ResponseLimits {
+    header: 64 << 10,
+    body: usize::MAX,
+};
+
+/// The attestation server's verdict, a small JSON object: far below these.
+const ATTESTATION_SERVER_RESPONSE_LIMITS: ResponseLimits = ResponseLimits {
+    header: 64 << 10,
+    body: 1 << 20,
+};
+
+fn too_large(what: &str, limit: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("HTTP response {what} larger than {limit} bytes"),
+    )
+}
+
 /// Read one HTTP/1.1 response (status and body) from `stream`, with
-/// Content-Length, chunked or close-delimited framing.
-fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
+/// Content-Length, chunked or close-delimited framing, within `limits`.
+fn read_http_response<S: Read>(stream: &mut S, limits: ResponseLimits) -> io::Result<(u16, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
 
@@ -1637,6 +1709,12 @@ fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
             header_end = pos;
             break;
         }
+        if buf.len() > limits.header {
+            return Err(too_large("header", limits.header));
+        }
+    }
+    if header_end + 4 > limits.header {
+        return Err(too_large("header", limits.header));
     }
 
     let header_section = std::str::from_utf8(&buf[..header_end])
@@ -1681,13 +1759,16 @@ fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
     };
 
     if chunked {
-        let body = decode_chunked(stream, &mut rest, &mut tmp)?;
+        let body = decode_chunked(stream, &mut rest, &mut tmp, limits.body)?;
         return Ok((status_code, body));
     }
 
     let mut body = rest;
     match content_length {
         Some(len) => {
+            if len > limits.body {
+                return Err(too_large("body", limits.body));
+            }
             while body.len() < len {
                 let n = stream.read(&mut tmp)?;
                 if n == 0 {
@@ -1703,11 +1784,17 @@ fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
             // (RFC 9112 §6.3); otherwise (204, HEAD, ...) there is none.
             if connection_close {
                 loop {
+                    if body.len() > limits.body {
+                        return Err(too_large("body", limits.body));
+                    }
                     let n = stream.read(&mut tmp)?;
                     if n == 0 {
                         break;
                     }
                     body.extend_from_slice(&tmp[..n]);
+                }
+                if body.len() > limits.body {
+                    return Err(too_large("body", limits.body));
                 }
             } else {
                 body.clear();
@@ -1721,11 +1808,18 @@ fn read_http_response<S: Read>(stream: &mut S) -> io::Result<(u16, Vec<u8>)> {
 /// Decode a chunked transfer coding (RFC 9112 §7.1): hex size line,
 /// chunk data, CRLF, repeated until the terminal zero-size chunk.
 /// `rest` holds bytes already read past the headers. Trailer fields
-/// are not expected from our servers and are left unread.
-fn decode_chunked<S: Read>(stream: &mut S, rest: &mut Vec<u8>, tmp: &mut [u8]) -> io::Result<Vec<u8>> {
+/// are not expected from our servers and are left unread. The decoded body
+/// may hold at most `max_body` bytes, and a size line at most 1 KiB.
+fn decode_chunked<S: Read>(
+    stream: &mut S,
+    rest: &mut Vec<u8>,
+    tmp: &mut [u8],
+    max_body: usize,
+) -> io::Result<Vec<u8>> {
     fn find_crlf(hay: &[u8]) -> Option<usize> {
         hay.windows(2).position(|w| w == b"\r\n")
     }
+    const MAX_SIZE_LINE: usize = 1 << 10;
     let mut body = Vec::new();
     let mut pos = 0usize;
     loop {
@@ -1733,6 +1827,9 @@ fn decode_chunked<S: Read>(stream: &mut S, rest: &mut Vec<u8>, tmp: &mut [u8]) -
         let line_end = loop {
             if let Some(i) = find_crlf(&rest[pos..]) {
                 break pos + i;
+            }
+            if rest.len() - pos > MAX_SIZE_LINE {
+                return Err(too_large("chunk size line", MAX_SIZE_LINE));
             }
             let n = stream.read(tmp)?;
             if n == 0 {
@@ -1753,6 +1850,9 @@ fn decode_chunked<S: Read>(stream: &mut S, rest: &mut Vec<u8>, tmp: &mut [u8]) -
             )
         })?;
         pos = line_end + 2;
+        if size > max_body - body.len() {
+            return Err(too_large("body", max_body));
+        }
         // Buffer the chunk data plus its trailing CRLF.
         while rest.len() < pos + size + 2 {
             let n = stream.read(tmp)?;
@@ -1772,6 +1872,7 @@ fn decode_chunked<S: Read>(stream: &mut S, rest: &mut Vec<u8>, tmp: &mut [u8]) -
     }
 }
 
+/// Find the `\r\n\r\n` header/body separator in a byte buffer.
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -2716,7 +2817,7 @@ impl RaTlsClient {
     }
 
     fn recv_http_response(&mut self) -> io::Result<(u16, Vec<u8>)> {
-        read_http_response(&mut self.stream)
+        read_http_response(&mut self.stream, ENCLAVE_RESPONSE_LIMITS)
     }
 
     /// GET /healthz — liveness probe (no auth).
@@ -3712,6 +3813,11 @@ mod attestation_server_transport {
     /// A TLS 1.3 server on 127.0.0.1 with the test chain, answering every
     /// request with `answer`. Counts the requests it read.
     fn serve(answer: String) -> (u16, Arc<AtomicUsize>) {
+        serve_paced(answer, None)
+    }
+
+    /// As `serve`, sending the answer one byte every `pace` when given.
+    fn serve_paced(answer: String, pace: Option<std::time::Duration>) -> (u16, Arc<AtomicUsize>) {
         let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -3758,7 +3864,19 @@ mod attestation_server_transport {
                     continue;
                 }
                 counted.fetch_add(1, Ordering::SeqCst);
-                let _ = tls.write_all(answer.as_bytes());
+                match pace {
+                    None => {
+                        let _ = tls.write_all(answer.as_bytes());
+                    }
+                    Some(pace) => {
+                        for b in answer.as_bytes() {
+                            if tls.write_all(&[*b]).and_then(|_| tls.flush()).is_err() {
+                                break;
+                            }
+                            std::thread::sleep(pace);
+                        }
+                    }
+                }
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
             }
@@ -3813,6 +3931,43 @@ mod attestation_server_transport {
         .unwrap();
         assert_eq!((code, body.as_slice()), (200, &b"{\"status\":\"OK\"}"[..]));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    fn post(port: u16, secs: u64) -> Result<(u16, Vec<u8>), VerifyError> {
+        post_to_attestation_server(
+            &config(port).endpoint,
+            None,
+            b"{}",
+            std::time::Duration::from_secs(secs),
+            test_roots(),
+        )
+    }
+
+    #[test]
+    fn an_answer_larger_than_the_limits_is_no_verdict() {
+        let answers = [
+            ("body", "HTTP/1.1 200 OK\r\nContent-Length: 2000000\r\n\r\n".to_string()),
+            ("body", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n".to_string()),
+            ("header", format!("HTTP/1.1 200 OK\r\nX-Pad: {}\r\n\r\n", "a".repeat(70 << 10))),
+        ];
+        for (what, answer) in answers {
+            let (port, _) = serve(answer);
+            let err = post(port, 5).unwrap_err();
+            assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
+            assert!(err.message.contains(&format!("{what} larger than")), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn a_server_sending_a_byte_at_a_time_meets_the_deadline() {
+        // Every byte arrives well within any per-read timer; the whole answer
+        // would take over 10 s.
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{}", "a".repeat(500));
+        let (port, _) = serve_paced(answer, Some(std::time::Duration::from_millis(20)));
+        let started = std::time::Instant::now();
+        let err = post(port, 1).unwrap_err();
+        assert_eq!(err.kind, VerifyErrorKind::AsUnreachable, "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "took {:?}", started.elapsed());
     }
 
     #[test]
