@@ -34,11 +34,34 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: rust/tests/go-interop/go.mod
       - name: Test
         working-directory: rust
         run: |
           cargo fmt --check
-          cargo test
+          cargo test --locked
+          (cd mobile && cargo fmt --check && cargo test --locked)
+      # X-Wing (HPKE profile, section 10): the vector of section 8 runs in
+      # cargo test above; here Go crypto/hpke and the library open each other's
+      # seals, both ways.
+      - name: X-Wing interop with Go crypto/hpke
+        working-directory: rust
+        run: |
+          V="$PWD/tests/vectors/hpke-profile-vectors.json"
+          (cd tests/go-interop && go run . seal "$V" "$RUNNER_TEMP/go-sealed.hex")
+          GO_SEALED="$RUNNER_TEMP/go-sealed.hex" RUST_REPLY="$RUNNER_TEMP/rust-reply.hex" \
+            cargo test --locked --test xwing_interop -- --ignored
+          (cd tests/go-interop && go run . open "$V" "$RUNNER_TEMP/rust-reply.hex")
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Advisories (RustSec) on both lockfiles
+        working-directory: rust
+        run: |
+          cargo audit
+          (cd mobile && cargo audit)
 
   typescript:
     runs-on: ubuntu-latest

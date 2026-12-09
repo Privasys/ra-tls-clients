@@ -18,9 +18,16 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-pemfile = "2"
 webpki-roots = "1"
 aws-lc-rs = "1"
-# The same AWS-LC that aws-lc-rs wraps, for its C HPKE (EVP_HPKE_*), which
-# aws-lc-rs does not expose.
-aws-lc-sys = "0.47"
+# X-Wing HPKE (the Privasys HPKE profile's suite: KEM 0x647a, HKDF-SHA256,
+# AES-256-GCM), the one use taken from RustCrypto crates until AWS-LC offers
+# X-Wing in HPKE. Exact versions, default features off, only what X-Wing
+# needs; ml-kem and x-wing are named here so their versions are pinned too
+# (the lockfile pins the rest, and CI builds --locked). Randomness is fed from
+# aws-lc-rs (src/xwing.rs). A version change is reviewed like a code change.
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "mlkem", "x25519", "aes", "hkdfsha2"] }
+ml-kem = { version = "=0.3.7", default-features = false }
+x-wing = { version = "=0.1.1", default-features = false }
+rand_core = { version = "=0.10.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x509-parser = "0.16"

@@ -45,7 +45,7 @@ fi
 
 for target in "${TARGETS[@]}"; do
     echo "--- Building for $target ---"
-    cargo build $BUILD_FLAG --target "$target" --manifest-path "$CRATE_DIR/Cargo.toml"
+    cargo build --locked $BUILD_FLAG --target "$target" --manifest-path "$CRATE_DIR/Cargo.toml"
 done
 
 # Create output directory (clean any stale xcframework from cache)

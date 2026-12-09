@@ -44,7 +44,7 @@ mod oids_gen;
 pub use oids_gen::*;
 
 pub mod attest;
-pub mod hpke;
+pub mod xwing;
 pub use attest::{
     check_quote_time, client_report_data, expected_report_data, parse_quote_time,
     quote_report_data, tee_type_of, AttestationMode, ClientEvidence, ClientEvidenceRequest,
