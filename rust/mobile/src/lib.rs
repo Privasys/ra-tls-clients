@@ -21,6 +21,8 @@
 //! contains `{ "error": "message" }`. On success, it contains the
 //! attestation data.
 
+mod crypto;
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 

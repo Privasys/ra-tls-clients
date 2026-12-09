@@ -16,6 +16,7 @@ ratls-client = { path = ".." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
+aws-lc-rs = "1"
 
 [profile.release]
 opt-level = "s"
