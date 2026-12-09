@@ -1,27 +1,33 @@
 // Copyright (c) Privasys. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
-//! The wallet's cryptography, behind one C function.
+//! The wallet's cryptography, behind two C functions.
 //!
-//! `ratls_crypto` takes a JSON request `{"op": ..., ...}` with every byte
-//! string in lowercase hex, and returns JSON: `{"ok": {...}}` or
-//! `{"error": "..."}`. One entry point keeps the Swift, Kotlin and JNI glue to
-//! a few lines; each operation is here, on a library's own API.
+//! Each takes a JSON request `{"op": ..., ...}` with every byte string in
+//! lowercase hex, and returns JSON: `{"ok": {...}}` or `{"error": "..."}`.
 //!
-//! Operations:
+//! `ratls_crypto` is the app's (its JavaScript calls it through the native
+//! module). Its operations:
 //! - `random` `{len}` → `{bytes}` (aws-lc-rs SystemRandom, at most 1 MiB)
 //! - `xwing_seal` `{pk, info, aad, pt}` → `{sealed}`
-//! - `xwing_key_new` `{ttl_s, persist}` → `{handle, pk, expires_at}`, plus
-//!   `store_sk` for a persisted key, which the platform glue keeps and strips
-//! - `xwing_key_restore` `{handle, sk, expires_at}` → `{pk}` (platform glue)
+//! - `xwing_key_new` `{ttl_s}` → `{handle, pk, expires_at}` (in memory only)
 //! - `xwing_key_open` `{handle, sealed, info, aad}` → `{pt}`
-//! - `xwing_key_forget` `{handle}` → `{forgotten}`
+//! - `xwing_key_forget` `{handle}` → `{handle, forgotten}`
 //! - `xwing_key_sweep` `{}` → `{removed}`
+//!
+//! No operation of `ratls_crypto` returns a private key or takes one: this is
+//! enforced here, whatever the request holds, and never left to the glue's
+//! reading of it.
+//!
+//! `ratls_crypto_keystore` is the platform glue's only, never exposed to
+//! JavaScript. It makes keys the glue keeps on the device and gives back:
+//! - `xwing_key_new_persisted` `{ttl_s}` → `{handle, pk, expires_at, store_sk}`
+//! - `xwing_key_restore` `{handle, sk, expires_at}` → `{pk}`
 //!
 //! X-Wing is the HPKE profile's suite (KEM 0x647a, HKDF-SHA256, AES-256-GCM,
 //! base mode, single shot), from `ratls_client::xwing`. A sealed message is
 //! `enc || ct`. Private keys stay here, named by handles (`keys`), for at
-//! most a day; no operation returns one to JavaScript.
+//! most a day.
 
 use std::os::raw::c_char;
 
@@ -38,13 +44,25 @@ fn bytes(req: &Value, name: &str) -> Result<Vec<u8>, String> {
     hex::decode(s).map_err(|_| format!("{name} is not hex"))
 }
 
-/// Run one request. Public for the tests.
+fn parse(request: &str) -> Result<(Value, String), String> {
+    let req: Value =
+        serde_json::from_str(request).map_err(|_| "request is not JSON".to_string())?;
+    let op = req["op"].as_str().ok_or("op required")?.to_string();
+    Ok((req, op))
+}
+
+fn answer(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => json!({ "ok": v }),
+        Err(e) => json!({ "error": e }),
+    }
+}
+
+/// The app's entry (JavaScript). Public for the tests.
 pub fn call(request: &str) -> Value {
-    let run = || -> Result<Value, String> {
-        let req: Value =
-            serde_json::from_str(request).map_err(|_| "request is not JSON".to_string())?;
-        let op = req["op"].as_str().ok_or("op required")?;
-        match op {
+    answer((|| {
+        let (req, op) = parse(request)?;
+        match op.as_str() {
             "random" => {
                 let len = req["len"].as_u64().ok_or("len required")? as usize;
                 if len > MAX_RANDOM {
@@ -57,24 +75,17 @@ pub fn call(request: &str) -> Value {
                 Ok(json!({ "bytes": hex::encode(out) }))
             }
             "xwing_key_new" => {
+                // A key kept on the device is made through the glue only.
+                if !req["persist"].is_null() && req["persist"] != json!(false) {
+                    return Err("a persisted key is made by the platform glue only".into());
+                }
                 let ttl = req["ttl_s"].as_u64().ok_or("ttl_s required")?;
-                let persist = req["persist"].as_bool().unwrap_or(false);
-                let k = crate::keys::new(ttl, persist)?;
-                let mut out = json!({
+                let k = crate::keys::new(ttl, false)?;
+                Ok(json!({
                     "handle": k.handle,
                     "pk": hex::encode(&k.pk),
                     "expires_at": k.expires_at,
-                });
-                if let Some(sk) = k.store_sk {
-                    out["store_sk"] = hex::encode(sk).into();
-                }
-                Ok(out)
-            }
-            "xwing_key_restore" => {
-                let handle = req["handle"].as_str().ok_or("handle required")?;
-                let expires_at = req["expires_at"].as_u64().ok_or("expires_at required")?;
-                let pk = crate::keys::restore(handle, &bytes(&req, "sk")?, expires_at)?;
-                Ok(json!({ "pk": hex::encode(pk) }))
+                }))
             }
             "xwing_key_open" => {
                 let handle = req["handle"].as_str().ok_or("handle required")?;
@@ -87,8 +98,10 @@ pub fn call(request: &str) -> Value {
                 Ok(json!({ "pt": hex::encode(pt) }))
             }
             "xwing_key_forget" => {
+                // The handle is echoed as read here, so the glue deletes the
+                // stored copy of exactly the key this call forgot.
                 let handle = req["handle"].as_str().ok_or("handle required")?;
-                Ok(json!({ "forgotten": crate::keys::forget(handle) }))
+                Ok(json!({ "handle": handle, "forgotten": crate::keys::forget(handle) }))
             }
             "xwing_key_sweep" => Ok(json!({ "removed": crate::keys::sweep() })),
             "xwing_seal" => {
@@ -103,14 +116,37 @@ pub fn call(request: &str) -> Value {
             }
             other => Err(format!("unknown op {other:?}")),
         }
-    };
-    match run() {
-        Ok(v) => json!({ "ok": v }),
-        Err(e) => json!({ "error": e }),
-    }
+    })())
 }
 
-/// Run one cryptographic request (see the module comment). Returns a JSON
+/// The platform glue's entry (never JavaScript's). Public for the tests.
+pub fn call_keystore(request: &str) -> Value {
+    answer((|| {
+        let (req, op) = parse(request)?;
+        match op.as_str() {
+            "xwing_key_new_persisted" => {
+                let ttl = req["ttl_s"].as_u64().ok_or("ttl_s required")?;
+                let k = crate::keys::new(ttl, true)?;
+                let sk = k.store_sk.ok_or("no key to store")?;
+                Ok(json!({
+                    "handle": k.handle,
+                    "pk": hex::encode(&k.pk),
+                    "expires_at": k.expires_at,
+                    "store_sk": hex::encode(sk),
+                }))
+            }
+            "xwing_key_restore" => {
+                let handle = req["handle"].as_str().ok_or("handle required")?;
+                let expires_at = req["expires_at"].as_u64().ok_or("expires_at required")?;
+                let pk = crate::keys::restore(handle, &bytes(&req, "sk")?, expires_at)?;
+                Ok(json!({ "pk": hex::encode(pk) }))
+            }
+            other => Err(format!("unknown op {other:?}")),
+        }
+    })())
+}
+
+/// The app's cryptographic request (see the module comment). Returns a JSON
 /// string to free with `ratls_free_string`.
 ///
 /// # Safety
@@ -119,6 +155,21 @@ pub fn call(request: &str) -> Value {
 pub unsafe extern "C" fn ratls_crypto(request_json: *const c_char) -> *mut c_char {
     let out = match crate::read_c_str(request_json) {
         Ok(s) => call(&s),
+        Err(e) => json!({ "error": e }),
+    };
+    crate::to_c_string(&out.to_string())
+}
+
+/// The platform glue's request: persisted keys (see the module comment).
+/// Returns a JSON string to free with `ratls_free_string`. Never exposed to
+/// JavaScript.
+///
+/// # Safety
+/// `request_json` must be a valid NUL-terminated C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn ratls_crypto_keystore(request_json: *const c_char) -> *mut c_char {
+    let out = match crate::read_c_str(request_json) {
+        Ok(s) => call_keystore(&s),
         Err(e) => json!({ "error": e }),
     };
     crate::to_c_string(&out.to_string())
@@ -163,15 +214,19 @@ mod tests {
 
     #[test]
     fn a_persisted_key_goes_to_the_glue_and_back() {
-        let key = ok(call(
-            &json!({"op": "xwing_key_new", "ttl_s": 60, "persist": true}).to_string(),
+        let key = ok(call_keystore(
+            &json!({"op": "xwing_key_new_persisted", "ttl_s": 60}).to_string(),
         ));
         let sk = key["store_sk"].clone();
         assert_eq!(sk.as_str().unwrap().len(), 64);
-        ok(call(
+        let forgot = ok(call(
             &json!({"op": "xwing_key_forget", "handle": key["handle"]}).to_string(),
         ));
-        let restored = ok(call(
+        assert_eq!(
+            forgot["handle"], key["handle"],
+            "the forgotten handle is echoed"
+        );
+        let restored = ok(call_keystore(
             &json!({"op": "xwing_key_restore", "handle": key["handle"], "sk": sk, "expires_at": key["expires_at"]})
                 .to_string(),
         ));
@@ -179,6 +234,52 @@ mod tests {
         ok(call(
             &json!({"op": "xwing_key_forget", "handle": key["handle"]}).to_string(),
         ));
+    }
+
+    /// Whatever the app sends, its entry never hands out a private key and
+    /// never takes one: duplicate keys, odd types and the glue's own ops
+    /// included. Decided here, not by any reading of the request elsewhere.
+    #[test]
+    fn the_app_entry_never_emits_or_takes_a_private_key() {
+        let probes = [
+            r#"{"op":"xwing_key_new","ttl_s":60,"persist":true}"#,
+            r#"{"op":"xwing_key_new","op":"xwing_key_new","ttl_s":60,"persist":true}"#,
+            r#"{"op":"xwing_key_new","ttl_s":60,"persist":false,"persist":true}"#,
+            r#"{"op":"xwing_key_new","ttl_s":60,"persist":1}"#,
+            r#"{"op":"xwing_key_new","ttl_s":60,"persist":"yes"}"#,
+            r#"{"op":"xwing_key_new","ttl_s":60,"Persist":true}"#,
+            r#"{"op":"xwing_key_new_persisted","ttl_s":60}"#,
+            r#"{"op":"xwing_key_restore","handle":"00000000000000000000000000000000","sk":"00","expires_at":1}"#,
+            r#"{"op":"random","op":"xwing_key_restore","handle":"00","sk":"00","expires_at":1}"#,
+            r#"{"op":"xwing_key_new","ttl_s":60}"#,
+        ];
+        for p in probes {
+            let out = call(p).to_string();
+            assert!(!out.contains("store_sk"), "{p} → {out}");
+            assert!(!out.contains("\"sk\""), "{p} → {out}");
+        }
+        // The persist and restore attempts are refused outright.
+        for p in &probes[..9] {
+            if p.contains("Persist") {
+                continue; // an unknown field: an ordinary in-memory key
+            }
+            assert!(call(p).get("error").is_some(), "{p}");
+        }
+        // And the glue's entry has none of the app's operations.
+        for op in [
+            "random",
+            "xwing_seal",
+            "xwing_key_new",
+            "xwing_key_open",
+            "xwing_key_forget",
+        ] {
+            assert!(
+                call_keystore(&json!({"op": op}).to_string())
+                    .get("error")
+                    .is_some(),
+                "{op}"
+            );
+        }
     }
 
     #[test]
