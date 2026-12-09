@@ -629,6 +629,7 @@ name = "ratls-mobile"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "aws-lc-sys",
  "hex",
  "ratls-client",
  "serde",
