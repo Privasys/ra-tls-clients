@@ -168,6 +168,21 @@ Each library provides:
 - Remote quote verification via HTTP
 - Length-delimited framing and typed request/response helpers
 
+### Post-quantum key exchange
+
+Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-quantum key-exchange group X25519MLKEM768 (ML-KEM-768 combined with X25519). A client that offers the group gets it; a client that offers classical groups only is served with X25519. Whether a client offers it depends on the TLS stack under each SDK:
+
+| SDK | Offers X25519MLKEM768 when | Reports the negotiated group |
+|-----|----------------------------|------------------------------|
+| Go | The program's own `go.mod` has a `go` line of 1.24 or later (the line of the main module decides, not this library's) | `tls.ConnectionState.CurveID` (Go 1.25+) |
+| Rust | From v0.17.1 (rustls on aws-lc-rs), group listed first | rustls `negotiated_key_exchange_group()` |
+| TypeScript | Node is built with OpenSSL 3.5 or later (Node 24; check `process.versions.openssl`). `keyExchangeGroups: "X25519MLKEM768"` accepts nothing else | `client.keyExchangeGroup` names classical groups; Node does not name a hybrid one |
+| Python | The `ssl` module is linked to OpenSSL 3.5 or later (check `ssl.OPENSSL_VERSION`); the same holds for pyOpenSSL and the OpenSSL it loads | Not exposed by the SDK |
+| C# (.NET), Bouncy Castle transport | Always: the transport lists the group first (Bouncy Castle 2.7.0) | `client.KeyExchangeGroup` |
+| C# (.NET), `SslStream` | The operating system's TLS stack offers it: OpenSSL 3.5 or later on Linux. Windows Schannel did not offer it when measured (Windows 11, .NET 10, December 2026) | `client.KeyExchangeGroup` is empty |
+
+To check a deployment, read the negotiated group where the SDK reports it, or restrict the client to the hybrid group and confirm that it connects.
+
 ### Vault clients
 
 The Enclave Vaults clients, in Go and Rust, are in [enclave-vaults-client](https://github.com/Privasys/enclave-vaults-client). They build on this transport.

@@ -236,6 +236,9 @@ internal sealed class BcFakeServer : IDisposable
 
         protected override ProtocolVersion[] GetSupportedVersions() => ProtocolVersion.TLSv13.Only();
 
+        // As a Privasys runtime: the hybrid post-quantum group when the client offers it, else X25519.
+        public override int[] GetSupportedGroups() => new[] { NamedGroup.X25519MLKEM768, NamedGroup.x25519, NamedGroup.secp256r1 };
+
         protected override IList<ProtocolName> GetProtocolNames() => new List<ProtocolName> { ProtocolName.Http_1_1, ProtocolName.AsUtf8Encoding(RaTlsClient.RaTlsAlpnProto) };
 
         public override TlsCredentials GetCredentials()

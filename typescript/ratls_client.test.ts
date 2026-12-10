@@ -895,6 +895,30 @@ describe("loopback", () => {
     }
   });
 
+  test("the key-exchange groups can be set, and a classical group is reported by name", async () => {
+    const srv = await startMockServer();
+    try {
+      const classical = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), keyExchangeGroups: "X25519" });
+      await classical.connect();
+      assert.equal(classical.keyExchangeGroup, "X25519");
+      classical.close();
+
+      // The hybrid post-quantum group needs OpenSSL 3.5 or later under Node.
+      const [major, minor] = process.versions.openssl.split(".").map(Number);
+      const hybrid = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), keyExchangeGroups: "X25519MLKEM768" });
+      if (major > 3 || (major === 3 && minor >= 5)) {
+        await hybrid.connect();
+        assert.equal(hybrid.tlsVersion, "TLSv1.3");
+        assert.equal(hybrid.keyExchangeGroup, "", "Node does not name a hybrid group");
+        hybrid.close();
+      } else {
+        await assert.rejects(hybrid.connect(), /TLS connect/);
+      }
+    } finally {
+      srv.close();
+    }
+  });
+
   test("deterministic mode binds quote_time; a stale quote_time is rejected", async () => {
     const srv = await startMockServer();
     try {

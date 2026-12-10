@@ -83,6 +83,9 @@ public class BouncyCastleTests
         Assert.IsType<BouncyCastleTransport>(client.Transport);
         Assert.Equal("Tls13", client.TlsVersion);
         Assert.StartsWith("TLS_", client.CipherSuite);
+        // The server prefers the hybrid post-quantum group, as a Privasys runtime does:
+        // the client offers it with a key share and reports it.
+        Assert.Equal("X25519MLKEM768", client.KeyExchangeGroup);
         Assert.Equal(TrustMode.Fleet, client.TrustResolved);
         Assert.Equal("challenge", client.AttestationTag);
         Assert.Equal("challenge", server.RecordedTag);
@@ -251,6 +254,8 @@ public class BouncyCastleTests
             bc.Connect();
             Assert.Null(server.Error);
             Assert.Equal("deterministic", bc.AttestationTag);
+            // Whatever the platform's own stack picks, the group is reported by name.
+            Assert.NotEqual("", bc.KeyExchangeGroup);
             bc.VerifyCertificate(TdxPolicy);
             Assert.Equal("deterministic", bc.Healthz()["attestation"].GetString());
         }
@@ -262,6 +267,7 @@ public class BouncyCastleTests
             ssl.Connect();
             Assert.Null(server.Error);
             Assert.IsType<SslStreamTransport>(ssl.Transport);
+            Assert.Equal("", ssl.KeyExchangeGroup); // SslStream does not report it
             Assert.Equal("deterministic", ssl.AttestationTag);
             ssl.VerifyCertificate(TdxPolicy);
             Assert.Equal("deterministic", ssl.Healthz()["attestation"].GetString());

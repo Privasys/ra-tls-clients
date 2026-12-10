@@ -1088,6 +1088,8 @@ public sealed class RaTlsClient : IDisposable
 
     public string TlsVersion => _transport?.TlsVersion ?? "";
     public string CipherSuite => _transport?.CipherSuite ?? "";
+    /// <summary>The negotiated key-exchange group ("X25519MLKEM768" when hybrid post-quantum), or "" when the transport does not report it.</summary>
+    public string KeyExchangeGroup => _transport?.KeyExchangeGroup ?? "";
 
     /// <summary>
     /// Connects, verifies the server chain during the handshake per <see cref="RaTlsClientOptions.Trust"/>

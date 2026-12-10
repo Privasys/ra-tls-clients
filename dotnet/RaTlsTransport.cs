@@ -80,6 +80,13 @@ public interface ITlsTransport : IDisposable
     /// <summary>The negotiated cipher suite name.</summary>
     string CipherSuite { get; }
 
+    /// <summary>
+    /// The negotiated key-exchange group by its TLS name ("X25519MLKEM768" for the hybrid
+    /// post-quantum group, "x25519" for the classical one), or "" when the stack does not
+    /// report it (<see cref="SslStreamTransport"/>).
+    /// </summary>
+    string KeyExchangeGroup => "";
+
     /// <summary>True when <see cref="ExportKeyingMaterial"/> is available on this transport.</summary>
     bool SupportsExporter { get; }
 

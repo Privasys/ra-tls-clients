@@ -1534,6 +1534,14 @@ export interface RaTlsClientOptions {
   /** Connect and read timeout in milliseconds (default 10000). */
   timeout?: number;
   /**
+   * Key-exchange groups to offer, as an OpenSSL group list (Node's
+   * `ecdhCurve`), in preference order. Default: the runtime's own list, which
+   * includes the hybrid post-quantum group X25519MLKEM768 on Node built with
+   * OpenSSL 3.5 or later (Node 24). Pass "X25519MLKEM768" to accept nothing
+   * else: the connection then fails on a runtime or a server without it.
+   */
+  keyExchangeGroups?: string;
+  /**
    * TLS SNI, so the enclave serves the per-workload certificate with the
    * workload OIDs. Also the Host header of the attest request.
    */
@@ -1627,6 +1635,7 @@ export class RaTlsClient {
     };
     if (!publicOnly) options.checkServerIdentity = () => undefined;
     if (this.opts.serverName) options.servername = this.opts.serverName;
+    if (this.opts.keyExchangeGroups) options.ecdhCurve = this.opts.keyExchangeGroups;
     if (this.opts.clientCert) {
       options.cert = this.opts.clientCert.cert;
       options.key = this.opts.clientCert.key;
@@ -1701,6 +1710,18 @@ export class RaTlsClient {
 
   get cipher(): tls.CipherNameAndProtocol | undefined {
     return this.sock?.getCipher();
+  }
+
+  /**
+   * The negotiated key-exchange group when Node names it ("X25519",
+   * "prime256v1"), else "". Node (through 24) names elliptic-curve groups
+   * only and reports nothing for a hybrid post-quantum group, so "" on a
+   * connected client means the exchange was not a plain elliptic-curve one.
+   * To be certain of the hybrid group, set `keyExchangeGroups` to it.
+   */
+  get keyExchangeGroup(): string {
+    const info = this.sock?.getEphemeralKeyInfo() as { name?: string } | null | undefined;
+    return info?.name ?? "";
   }
 
   /** Negotiated ALPN protocol, or false when none. */

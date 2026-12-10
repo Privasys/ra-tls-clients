@@ -89,6 +89,7 @@ public sealed class BouncyCastleTransport : ITlsTransport
     public Stream Stream => _protocol?.Stream ?? throw new InvalidOperationException("not connected");
     public string TlsVersion => _client?.Version ?? "";
     public string CipherSuite => _client?.Suite ?? "";
+    public string KeyExchangeGroup => _client?.Group ?? "";
     public bool SupportsExporter => true;
 
     public void Connect(Stream network, TlsConnectOptions options)
@@ -128,6 +129,7 @@ public sealed class BouncyCastleTransport : ITlsTransport
         public string? Error;
         public string Version = "";
         public string Suite = "";
+        public string Group = "";
         public string Hash = "sha256";
         public byte[]? ExporterMasterSecret;
 
@@ -145,12 +147,28 @@ public sealed class BouncyCastleTransport : ITlsTransport
             return new List<ServerName> { new(NameType.host_name, Encoding.ASCII.GetBytes(_o.TargetHost)) };
         }
 
+        // The hybrid post-quantum group first, then the stack's own list. Bouncy Castle
+        // knows X25519MLKEM768 but leaves it out of its default offer.
+        protected override IList<int> GetSupportedGroups(IList<int> namedGroupRoles)
+        {
+            var groups = new List<int> { NamedGroup.X25519MLKEM768 };
+            foreach (int g in base.GetSupportedGroups(namedGroupRoles))
+                if (g != NamedGroup.X25519MLKEM768) groups.Add(g);
+            return groups;
+        }
+
+        // A key share for each of the two groups a Privasys runtime picks from, so neither
+        // costs a second round trip (HelloRetryRequest).
+        public override IList<int> GetEarlyKeyShareGroups()
+            => new List<int> { NamedGroup.X25519MLKEM768, NamedGroup.x25519 };
+
         public override TlsAuthentication GetAuthentication() => this;
 
         public override void NotifyHandshakeComplete()
         {
             base.NotifyHandshakeComplete();
             var sp = m_context.SecurityParameters;
+            Group = NamedGroup.GetName(sp.NegotiatedGroup) ?? "";
             Version = m_context.ServerVersion.Equals(ProtocolVersion.TLSv13) ? "Tls13" : m_context.ServerVersion.ToString();
             Suite = SuiteName(sp.CipherSuite);
             Hash = sp.PrfCryptoHashAlgorithm == CryptoHashAlgorithm.sha384 ? "sha384" : "sha256";
