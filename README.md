@@ -170,7 +170,7 @@ Each library provides:
 
 ### Post-quantum key exchange
 
-Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-quantum key-exchange group X25519MLKEM768 (ML-KEM-768 combined with X25519). A client that offers the group gets it; a client that offers classical groups only is served with X25519. Whether a client offers it depends on the TLS stack under each SDK:
+Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-quantum key-exchange group X25519MLKEM768 (ML-KEM-768 combined with X25519). A client that offers the group gets it; a client that offers classical groups only is served with a classical group (X25519 when offered). Whether a client offers it depends on the TLS stack under each SDK:
 
 | SDK | Offers X25519MLKEM768 when | Reports the negotiated group |
 |-----|----------------------------|------------------------------|
