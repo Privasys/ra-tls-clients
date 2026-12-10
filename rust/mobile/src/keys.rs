@@ -12,6 +12,13 @@
 //! (`store_sk`), which keeps it encrypted under a hardware key so it outlives
 //! the process, and gives it back with `restore` at start-up. The glue strips
 //! `store_sk` before anything reaches JavaScript.
+//!
+//! One exception to the one-day life (HPKE profile section 10, Bertrand,
+//! 2026-12-10): the wallet's push keys. A *static* key is made for one use
+//! (`Use::Notify`), has no expiry, and opens only messages whose `info` is
+//! exactly that use's label, so it can never open a pairing transfer or any
+//! other protocol's message, even through a misused handle. Static keys are
+//! made and restored through the glue's entry only.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,9 +30,38 @@ use ratls_client::xwing;
 /// The longest a key may live: one day.
 pub const MAX_TTL_SECS: u64 = 86_400;
 
+/// What a static key may open: one use, named by the exact `info` it accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// Push notifications from privasys.id (wallet E2).
+    Notify,
+}
+
+impl Use {
+    /// The use as named in requests.
+    pub fn parse(s: &str) -> Result<Use, String> {
+        match s {
+            "notify" => Ok(Use::Notify),
+            other => Err(format!("unknown use {other:?}")),
+        }
+    }
+
+    /// The only `info` a key of this use opens.
+    pub fn info(self) -> &'static [u8] {
+        match self {
+            Use::Notify => b"privasys-notify/v2",
+        }
+    }
+}
+
+/// A static key never expires; it is forgotten explicitly.
+const NEVER: u64 = u64::MAX;
+
 struct Entry {
     sk: Vec<u8>,
     expires_at: u64,
+    /// Some for a static key: the one use it opens messages for.
+    use_: Option<Use>,
 }
 
 impl Drop for Entry {
@@ -77,7 +113,14 @@ pub fn new(ttl_secs: u64, persist: bool) -> Result<NewKey, String> {
     let store_sk = persist.then(|| sk.clone());
     with_keys(|k| {
         k.retain(|_, e| e.expires_at > now());
-        k.insert(handle.clone(), Entry { sk, expires_at });
+        k.insert(
+            handle.clone(),
+            Entry {
+                sk,
+                expires_at,
+                use_: None,
+            },
+        );
     });
     Ok(NewKey {
         handle,
@@ -90,9 +133,7 @@ pub fn new(ttl_secs: u64, persist: bool) -> Result<NewKey, String> {
 /// Put back a persisted key the platform glue kept. Refuses an expired key,
 /// one meant to live longer than a day from now, or a handle already held.
 pub fn restore(handle: &str, sk: &[u8], expires_at: u64) -> Result<Vec<u8>, String> {
-    if handle.len() != 32 || !handle.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err("not a handle".into());
-    }
+    check_handle(handle)?;
     let t = now();
     if expires_at <= t || expires_at > t + MAX_TTL_SECS {
         return Err("expired or too far ahead".into());
@@ -107,6 +148,59 @@ pub fn restore(handle: &str, sk: &[u8], expires_at: u64) -> Result<Vec<u8>, Stri
             Entry {
                 sk: sk.to_vec(),
                 expires_at,
+                use_: None,
+            },
+        );
+        Ok(pk)
+    })
+}
+
+fn check_handle(handle: &str) -> Result<(), String> {
+    if handle.len() != 32 || !handle.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("not a handle".into());
+    }
+    Ok(())
+}
+
+/// A new static key for `use_`: no expiry, and its private key handed once to
+/// the platform glue to keep (`store_sk`).
+pub fn new_static(use_: Use) -> Result<NewKey, String> {
+    let (sk, pk) = xwing::generate();
+    let handle = new_handle()?;
+    let store_sk = Some(sk.clone());
+    with_keys(|k| {
+        k.insert(
+            handle.clone(),
+            Entry {
+                sk,
+                expires_at: NEVER,
+                use_: Some(use_),
+            },
+        );
+    });
+    Ok(NewKey {
+        handle,
+        pk,
+        expires_at: NEVER,
+        store_sk,
+    })
+}
+
+/// Put back a static key the platform glue kept for `use_`. Refuses a handle
+/// already held.
+pub fn restore_static(handle: &str, sk: &[u8], use_: Use) -> Result<Vec<u8>, String> {
+    check_handle(handle)?;
+    let pk = xwing::public_key(sk).map_err(|e| e.to_string())?;
+    with_keys(|k| {
+        if k.contains_key(handle) {
+            return Err("handle already held".to_string());
+        }
+        k.insert(
+            handle.to_string(),
+            Entry {
+                sk: sk.to_vec(),
+                expires_at: NEVER,
+                use_: Some(use_),
             },
         );
         Ok(pk)
@@ -119,6 +213,11 @@ pub fn open(handle: &str, sealed: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<
         let t = now();
         k.retain(|_, e| e.expires_at > t);
         let e = k.get(handle).ok_or("unknown or expired key")?;
+        if let Some(u) = e.use_ {
+            if info != u.info() {
+                return Err("this key opens only its own use's messages".into());
+            }
+        }
         xwing::open(&e.sk, sealed, info, aad).map_err(|e| e.to_string())
     })
 }
@@ -187,6 +286,49 @@ mod tests {
             "too far"
         );
         assert!(restore("zz", &sk, k.expires_at).is_err(), "not a handle");
+    }
+
+    #[test]
+    fn a_static_key_opens_only_its_use_and_never_expires() {
+        let k = new_static(Use::Notify).unwrap();
+        assert!(k.store_sk.is_some());
+        let info = Use::Notify.info();
+        let sealed = xwing::seal(&k.pk, info, b"a", b"push").unwrap();
+        assert_eq!(open(&k.handle, &sealed, info, b"a").unwrap(), b"push");
+        // Another use's message, sealed to this very key, is refused.
+        for other in [
+            &b"privasys-device-pairing/v2"[..],
+            b"privasys-notify/v1",
+            b"privasys-notify/v2 ",
+            b"",
+        ] {
+            let s = xwing::seal(&k.pk, other, b"a", b"x").unwrap();
+            assert!(open(&k.handle, &s, other, b"a").is_err(), "{other:?}");
+        }
+        assert!(!sweep().contains(&k.handle), "a static key never expires");
+        assert!(open(&k.handle, &sealed, info, b"a").is_ok());
+        forget(&k.handle);
+    }
+
+    #[test]
+    fn a_static_key_restores_under_its_handle_and_keeps_its_use() {
+        let k = new_static(Use::Notify).unwrap();
+        let sk = k.store_sk.clone().unwrap();
+        assert!(
+            restore_static(&k.handle, &sk, Use::Notify).is_err(),
+            "held already"
+        );
+        forget(&k.handle);
+        assert_eq!(restore_static(&k.handle, &sk, Use::Notify).unwrap(), k.pk);
+        let s = xwing::seal(&k.pk, b"privasys-device-pairing/v2", b"", b"x").unwrap();
+        assert!(open(&k.handle, &s, b"privasys-device-pairing/v2", b"").is_err());
+        let s = xwing::seal(&k.pk, Use::Notify.info(), b"", b"x").unwrap();
+        assert_eq!(open(&k.handle, &s, Use::Notify.info(), b"").unwrap(), b"x");
+        assert!(
+            restore_static("zz", &sk, Use::Notify).is_err(),
+            "not a handle"
+        );
+        forget(&k.handle);
     }
 
     #[test]

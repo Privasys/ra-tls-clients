@@ -23,6 +23,11 @@
 //! JavaScript. It makes keys the glue keeps on the device and gives back:
 //! - `xwing_key_new_persisted` `{ttl_s}` → `{handle, pk, expires_at, store_sk}`
 //! - `xwing_key_restore` `{handle, sk, expires_at}` → `{pk}`
+//! - `xwing_key_new_static` `{use}` → `{handle, pk, use, store_sk}`: the one
+//!   exception to the one-day life, for the wallet's push keys (`use`:
+//!   `"notify"`); the key never expires and opens only its use's `info`
+//!   (`keys::Use`)
+//! - `xwing_key_restore_static` `{handle, sk, use}` → `{pk}`
 //!
 //! X-Wing is the HPKE profile's suite (KEM 0x647a, HKDF-SHA256, AES-256-GCM,
 //! base mode, single shot), from `ratls_client::xwing`. A sealed message is
@@ -141,6 +146,23 @@ pub fn call_keystore(request: &str) -> Value {
                 let pk = crate::keys::restore(handle, &bytes(&req, "sk")?, expires_at)?;
                 Ok(json!({ "pk": hex::encode(pk) }))
             }
+            "xwing_key_new_static" => {
+                let use_name = req["use"].as_str().ok_or("use required")?;
+                let k = crate::keys::new_static(crate::keys::Use::parse(use_name)?)?;
+                let sk = k.store_sk.ok_or("no key to store")?;
+                Ok(json!({
+                    "handle": k.handle,
+                    "pk": hex::encode(&k.pk),
+                    "use": use_name,
+                    "store_sk": hex::encode(sk),
+                }))
+            }
+            "xwing_key_restore_static" => {
+                let handle = req["handle"].as_str().ok_or("handle required")?;
+                let use_ = crate::keys::Use::parse(req["use"].as_str().ok_or("use required")?)?;
+                let pk = crate::keys::restore_static(handle, &bytes(&req, "sk")?, use_)?;
+                Ok(json!({ "pk": hex::encode(pk) }))
+            }
             other => Err(format!("unknown op {other:?}")),
         }
     })())
@@ -251,6 +273,8 @@ mod tests {
             r#"{"op":"xwing_key_new_persisted","ttl_s":60}"#,
             r#"{"op":"xwing_key_restore","handle":"00000000000000000000000000000000","sk":"00","expires_at":1}"#,
             r#"{"op":"random","op":"xwing_key_restore","handle":"00","sk":"00","expires_at":1}"#,
+            r#"{"op":"xwing_key_new_static","use":"notify"}"#,
+            r#"{"op":"xwing_key_restore_static","handle":"00000000000000000000000000000000","sk":"00","use":"notify"}"#,
             r#"{"op":"xwing_key_new","ttl_s":60}"#,
         ];
         for p in probes {
@@ -259,7 +283,7 @@ mod tests {
             assert!(!out.contains("\"sk\""), "{p} → {out}");
         }
         // The persist and restore attempts are refused outright.
-        for p in &probes[..9] {
+        for p in &probes[..11] {
             if p.contains("Persist") {
                 continue; // an unknown field: an ordinary in-memory key
             }
@@ -316,5 +340,66 @@ mod tests {
             .to_string();
         unsafe { crate::ratls_free_string(out) };
         assert!(s.starts_with(r#"{"ok":"#), "{s}");
+    }
+
+    #[test]
+    fn a_static_push_key_is_made_by_the_glue_and_opens_only_pushes() {
+        let key = ok(call_keystore(
+            &json!({"op": "xwing_key_new_static", "use": "notify"}).to_string(),
+        ));
+        assert_eq!(key["use"], "notify");
+        assert!(
+            key.get("expires_at").is_none(),
+            "a static key has no expiry"
+        );
+        let notify = hex::encode(b"privasys-notify/v2");
+        let sealed = ok(call(
+            &json!({"op": "xwing_seal", "pk": key["pk"], "info": notify, "aad": "61", "pt": "6869"})
+                .to_string(),
+        ));
+        let opened = ok(call(
+            &json!({"op": "xwing_key_open", "handle": key["handle"], "sealed": sealed["sealed"], "info": notify, "aad": "61"})
+                .to_string(),
+        ));
+        assert_eq!(opened["pt"], "6869");
+        // A pairing transfer sealed to the same key is refused.
+        let pairing = hex::encode(b"privasys-device-pairing/v2");
+        let other = ok(call(
+            &json!({"op": "xwing_seal", "pk": key["pk"], "info": pairing, "aad": "61", "pt": "6869"})
+                .to_string(),
+        ));
+        assert!(call(
+            &json!({"op": "xwing_key_open", "handle": key["handle"], "sealed": other["sealed"], "info": pairing, "aad": "61"})
+                .to_string(),
+        )
+        .get("error")
+        .is_some());
+        // Sweeping never removes it; forgetting does, and restore brings it back.
+        let swept = ok(call(&json!({"op": "xwing_key_sweep"}).to_string()));
+        assert!(!swept["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&key["handle"]));
+        ok(call(
+            &json!({"op": "xwing_key_forget", "handle": key["handle"]}).to_string(),
+        ));
+        let restored = ok(call_keystore(
+            &json!({"op": "xwing_key_restore_static", "handle": key["handle"], "sk": key["store_sk"], "use": "notify"})
+                .to_string(),
+        ));
+        assert_eq!(restored["pk"], key["pk"]);
+        ok(call(
+            &json!({"op": "xwing_key_forget", "handle": key["handle"]}).to_string(),
+        ));
+        // Unknown uses are refused.
+        for bad in [
+            json!({"op": "xwing_key_new_static", "use": "pairing"}),
+            json!({"op": "xwing_key_new_static"}),
+        ] {
+            assert!(
+                call_keystore(&bad.to_string()).get("error").is_some(),
+                "{bad}"
+            );
+        }
     }
 }
