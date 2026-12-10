@@ -1714,10 +1714,10 @@ export class RaTlsClient {
 
   /**
    * The negotiated key-exchange group when Node names it ("X25519",
-   * "prime256v1"), else "". Node (through 24) names elliptic-curve groups
-   * only and reports nothing for a hybrid post-quantum group, so "" on a
-   * connected client means the exchange was not a plain elliptic-curve one.
-   * To be certain of the hybrid group, set `keyExchangeGroups` to it.
+   * "prime256v1", "X25519MLKEM768"), else "". Recent Node 24 releases name
+   * the hybrid post-quantum group (24.22 does); earlier ones (24.12) name
+   * elliptic-curve groups only and report nothing for it. On any Node, to be
+   * certain of the hybrid group, set `keyExchangeGroups` to it.
    */
   get keyExchangeGroup(): string {
     const info = this.sock?.getEphemeralKeyInfo() as { name?: string } | null | undefined;

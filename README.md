@@ -176,7 +176,7 @@ Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-qu
 |-----|----------------------------|------------------------------|
 | Go | The program's own `go.mod` has a `go` line of 1.24 or later (the line of the main module decides, not this library's) | `tls.ConnectionState.CurveID` (Go 1.25+) |
 | Rust | From v0.17.1 (rustls on aws-lc-rs), group listed first | rustls `negotiated_key_exchange_group()` |
-| TypeScript | Node is built with OpenSSL 3.5 or later (Node 24; check `process.versions.openssl`). `keyExchangeGroups: "X25519MLKEM768"` accepts nothing else | `client.keyExchangeGroup` names classical groups; Node does not name a hybrid one |
+| TypeScript | Node is built with OpenSSL 3.5 or later (Node 24; check `process.versions.openssl`). `keyExchangeGroups: "X25519MLKEM768"` accepts nothing else | `client.keyExchangeGroup`; recent Node 24 releases name the hybrid group (24.22 does), earlier ones (24.12) name classical groups only |
 | Python | The `ssl` module is linked to OpenSSL 3.5 or later (check `ssl.OPENSSL_VERSION`); the same holds for pyOpenSSL and the OpenSSL it loads | Not exposed by the SDK |
 | C# (.NET), Bouncy Castle transport | Always: the transport lists the group first (Bouncy Castle 2.7.0) | `client.KeyExchangeGroup` |
 | C# (.NET), `SslStream` | The operating system's TLS stack offers it: OpenSSL 3.5 or later on Linux. Windows Schannel did not offer it when measured (Windows 11, .NET 10, December 2026) | `client.KeyExchangeGroup` is empty |

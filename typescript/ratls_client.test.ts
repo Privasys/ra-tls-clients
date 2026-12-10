@@ -909,7 +909,8 @@ describe("loopback", () => {
       if (major > 3 || (major === 3 && minor >= 5)) {
         await hybrid.connect();
         assert.equal(hybrid.tlsVersion, "TLSv1.3");
-        assert.equal(hybrid.keyExchangeGroup, "", "Node does not name a hybrid group");
+        // Named by recent Node 24 releases (24.22), left empty by earlier ones (24.12).
+        assert.ok(["X25519MLKEM768", ""].includes(hybrid.keyExchangeGroup), `unexpected group ${hybrid.keyExchangeGroup}`);
         hybrid.close();
       } else {
         await assert.rejects(hybrid.connect(), /TLS connect/);
