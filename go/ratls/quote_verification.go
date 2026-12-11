@@ -259,15 +259,13 @@ func (q *QuoteVerification) verifyAll(ev *Evidence, allowedPlatforms []string) (
 			verdicts[i].URL = s.URL
 			ctx, cancel := context.WithTimeout(context.Background(), s.timeout())
 			defer cancel()
-			c, err := q.call(ctx, s)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			if len(ev.GPUEvidence) > 0 {
-				verdicts[i].Result, verdicts[i].GPU, errs[i] = verifyTDXGPU(ev.Quote, ev.GPUEvidence, c, allowedPlatforms, ev.TEE)
-			} else {
-				verdicts[i].Result, errs[i] = verifyQuote(ev.Quote, c, allowedPlatforms, ev.TEE)
+			verdicts[i].Result, verdicts[i].GPU, errs[i] = q.ask(ctx, s, ev, allowedPlatforms)
+			// A bearer the server no longer takes is dropped and fetched once
+			// more, within the same deadline; a second refusal stands.
+			var se *serverStatusError
+			if inv, ok := s.Token.(interface{ Invalidate() }); ok && errors.As(errs[i], &se) && se.code == http.StatusUnauthorized {
+				inv.Invalidate()
+				verdicts[i].Result, verdicts[i].GPU, errs[i] = q.ask(ctx, s, ev, allowedPlatforms)
 			}
 		}(i, s)
 	}
@@ -291,6 +289,30 @@ func (q *QuoteVerification) verifyAll(ev *Evidence, allowedPlatforms []string) (
 		}
 	}
 	return verdicts, nil
+}
+
+// ask is one server's verdict.
+func (q *QuoteVerification) ask(ctx context.Context, s AttestationServer, ev *Evidence, allowedPlatforms []string) (*QuoteVerificationResult, *GPUAttestationResult, error) {
+	c, err := q.call(ctx, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ev.GPUEvidence) > 0 {
+		return verifyTDXGPU(ev.Quote, ev.GPUEvidence, c, allowedPlatforms, ev.TEE)
+	}
+	r, err := verifyQuote(ev.Quote, c, allowedPlatforms, ev.TEE)
+	return r, nil, err
+}
+
+// serverStatusError is a non-success HTTP answer from an attestation server.
+type serverStatusError struct {
+	what string
+	code int
+	body string
+}
+
+func (e *serverStatusError) Error() string {
+	return fmt.Sprintf("%s: server returned HTTP %d: %s", e.what, e.code, e.body)
 }
 
 // noRedirects stops a request at the first redirect, which then fails as a

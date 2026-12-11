@@ -858,7 +858,7 @@ func verifyQuote(quoteRaw []byte, config *serverCall, allowedPlatforms []string,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("quote verification: server returned HTTP %d: %s", resp.StatusCode, verifierExcerpt(respBody))
+		return nil, &serverStatusError{what: "quote verification", code: resp.StatusCode, body: verifierExcerpt(respBody)}
 	}
 
 	var parsed struct {
@@ -959,7 +959,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *serverCall, allowedPlatf
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("tdx-gpu verification: server returned HTTP %d: %s", resp.StatusCode, verifierExcerpt(respBody))
+		return nil, nil, &serverStatusError{what: "tdx-gpu verification", code: resp.StatusCode, body: verifierExcerpt(respBody)}
 	}
 
 	var parsed struct {
