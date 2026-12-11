@@ -44,6 +44,7 @@ import {
   OID_SGX_QUOTE,
   OID_TDX_QUOTE,
   OID_WORKLOAD_APP_ID,
+  OID_WORKLOAD_KEY_EXPORTABLE,
   oidLabel,
 } from "./oids_gen.ts";
 
@@ -2072,4 +2073,25 @@ export function printCertInfo(info: CertInfo): void {
     if (g.gpuUuid) console.log(`    GPU       : ${g.gpuUuid} driver ${g.driver} vbios ${g.vbios} cc ${g.ccEnvironment}`);
     console.log(`    RIM match : ${g.measurementsVerified}`);
   }
+}
+
+/** Who may export the workload key, from OID 6.2 (Workload Key Exportable). */
+export type KeyExportability = "exportable" | "not exportable" | "unknown";
+
+/**
+ * Reads OID 6.2 strictly: DER BOOLEAN 01 01 FF ("exportable": the owner and
+ * holders of the app's export role, each with a bound passkey approval) or
+ * 01 01 00 ("not exportable": only the app's own enclave reads it). An absent
+ * or repeated extension, or any other value (older container runtimes published
+ * a UTF-8 storage list at 6.2), is "unknown", never "not exportable".
+ */
+export function workloadKeyExportable(exts: OidExtension[]): KeyExportability {
+  const found = exts.filter((e) => e.oid === OID_WORKLOAD_KEY_EXPORTABLE);
+  if (found.length !== 1) return "unknown";
+  const v = found[0].value;
+  if (v.length === 3 && v[0] === 0x01 && v[1] === 0x01) {
+    if (v[2] === 0xff) return "exportable";
+    if (v[2] === 0x00) return "not exportable";
+  }
+  return "unknown";
 }

@@ -104,6 +104,7 @@ try:  # package layout (python/ as a package) or flat module next to oids_gen.py
         OID_SGX_QUOTE,
         OID_TDX_QUOTE,
         OID_WORKLOAD_APP_ID,
+        OID_WORKLOAD_KEY_EXPORTABLE,
         oid_label,
     )
 except ImportError:
@@ -115,6 +116,7 @@ except ImportError:
         OID_SGX_QUOTE,
         OID_TDX_QUOTE,
         OID_WORKLOAD_APP_ID,
+        OID_WORKLOAD_KEY_EXPORTABLE,
         oid_label,
     )
 
@@ -124,7 +126,7 @@ __all__ = [
     "OID_ATTESTED_DEPENDENCY_SET",
     "AttestationMode", "Framing", "TrustMode", "TlsBackend", "HAVE_PYOPENSSL", "TeeType", "Evidence",
     "ClientEvidenceRequest", "ClientEvidence", "ClientEvidenceSource",
-    "QuoteInfo", "OidExtension", "CertInfo",
+    "QuoteInfo", "OidExtension", "CertInfo", "workload_key_exportable",
     "ExpectedOid", "VerificationPolicy", "QuoteVerificationConfig", "QuoteVerificationResult",
     "QuoteVerificationStatus", "TCBStatus", "GPUAttestationResult",
     "DepTdxMeasurement", "DepMeasurement", "DependencyEntry", "DependencySet",
@@ -2341,3 +2343,25 @@ def print_cert_info(info: CertInfo) -> None:
         print(f"    Verified  : {g.verified} ({g.status})")
         if g.gpu_uuid:
             print(f"    GPU       : {g.gpu_uuid}, driver {g.driver}, vbios {g.vbios}")
+
+_DER_TRUE = b"\x01\x01\xff"
+_DER_FALSE = b"\x01\x01\x00"
+
+
+def workload_key_exportable(exts: list[OidExtension]) -> str:
+    """Who may export the workload key, from OID 6.2 (Workload Key Exportable).
+
+    Returns "exportable" (the owner and holders of the app's export role, each
+    with a bound passkey approval), "not exportable" (only the app's own enclave
+    reads it) or "unknown". Strict DER: only 01 01 FF and 01 01 00 count. An
+    absent or repeated extension, or any other value (older container runtimes
+    published a UTF-8 storage list at 6.2), is "unknown", never "not exportable".
+    """
+    found = [e.value for e in exts if e.oid == OID_WORKLOAD_KEY_EXPORTABLE]
+    if len(found) != 1:
+        return "unknown"
+    if found[0] == _DER_TRUE:
+        return "exportable"
+    if found[0] == _DER_FALSE:
+        return "not exportable"
+    return "unknown"

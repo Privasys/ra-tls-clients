@@ -4075,3 +4075,78 @@ mod attestation_server_transport {
         assert_eq!(err.kind, VerifyErrorKind::Config);
     }
 }
+
+/// Who may export the workload key, from OID 6.2 (Workload Key Exportable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyExportability {
+    /// The certificate does not say: the extension is absent, repeated, or not
+    /// exactly one of the two DER BOOLEAN encodings (older container runtimes
+    /// published a UTF-8 storage list at 6.2). Never read it as not exportable.
+    Unknown,
+    /// No person can export the key; only the app's own enclave reads it.
+    NotExportable,
+    /// The key's owner and holders of the app's export role can export it, each
+    /// with a bound passkey approval.
+    Exportable,
+}
+
+/// Reads OID 6.2 strictly: DER BOOLEAN `01 01 FF` or `01 01 00`, nothing else.
+pub fn workload_key_exportable(exts: &[OidExtension]) -> KeyExportability {
+    let mut found = exts.iter().filter(|e| e.oid == OID_WORKLOAD_KEY_EXPORTABLE);
+    let (Some(only), None) = (found.next(), found.next()) else {
+        return KeyExportability::Unknown;
+    };
+    match only.value.as_slice() {
+        [0x01, 0x01, 0xff] => KeyExportability::Exportable,
+        [0x01, 0x01, 0x00] => KeyExportability::NotExportable,
+        _ => KeyExportability::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod key_exportable_tests {
+    use super::*;
+
+    fn ext(v: &[u8]) -> OidExtension {
+        OidExtension {
+            oid: OID_WORKLOAD_KEY_EXPORTABLE.into(),
+            label: String::new(),
+            value: v.to_vec(),
+        }
+    }
+
+    #[test]
+    fn reads_oid_6_2_strictly() {
+        use KeyExportability::*;
+        assert_eq!(
+            workload_key_exportable(&[ext(b"volume,holder-folders")]),
+            Unknown
+        );
+        let source = OidExtension {
+            oid: OID_WORKLOAD_KEY_SOURCE.into(),
+            label: String::new(),
+            value: b"vault:x".to_vec(),
+        };
+        assert_eq!(workload_key_exportable(&[source]), Unknown);
+        assert_eq!(
+            workload_key_exportable(&[ext(&[0x01, 0x01, 0xff])]),
+            Exportable
+        );
+        assert_eq!(
+            workload_key_exportable(&[ext(&[0x01, 0x01, 0x00])]),
+            NotExportable
+        );
+        assert_eq!(
+            workload_key_exportable(&[ext(&[0x01, 0x01, 0x01])]),
+            Unknown
+        );
+        assert_eq!(
+            workload_key_exportable(&[ext(&[0x01, 0x01, 0xff, 0x00])]),
+            Unknown
+        );
+        assert_eq!(
+            workload_key_exportable(&[ext(&[0x01, 0x01, 0xff]), ext(&[0x01, 0x01, 0x00])]),
+            Unknown
+        );
+    }
+}

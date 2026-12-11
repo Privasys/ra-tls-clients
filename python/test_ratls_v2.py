@@ -1400,3 +1400,19 @@ def test_local_platform_is_authoritative_and_cross_checked():
             rc._verify_quote(quote, rc.QuoteVerificationConfig(endpoint=liar.endpoint))
     finally:
         liar.close()
+
+
+def test_workload_key_exportable_is_strict():
+    from ratls_client import OidExtension, workload_key_exportable
+    from oids_gen import OID_WORKLOAD_KEY_EXPORTABLE, OID_WORKLOAD_KEY_SOURCE
+
+    def ext(v: bytes) -> OidExtension:
+        return OidExtension(oid=OID_WORKLOAD_KEY_EXPORTABLE, label="", value=v)
+
+    assert workload_key_exportable([ext(b"volume,holder-folders")]) == "unknown"
+    assert workload_key_exportable([OidExtension(OID_WORKLOAD_KEY_SOURCE, "", b"vault:x")]) == "unknown"
+    assert workload_key_exportable([ext(b"\x01\x01\xff")]) == "exportable"
+    assert workload_key_exportable([ext(b"\x01\x01\x00")]) == "not exportable"
+    assert workload_key_exportable([ext(b"\x01\x01\x01")]) == "unknown"
+    assert workload_key_exportable([ext(b"\x01\x01\xff\x00")]) == "unknown"
+    assert workload_key_exportable([ext(b"\x01\x01\xff"), ext(b"\x01\x01\x00")]) == "unknown"

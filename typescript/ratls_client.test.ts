@@ -1254,3 +1254,17 @@ describe("platform identity read from the quote (tests/vectors/ratls-v2/platform
     assert.equal(opaque.platformFromQuote, false);
   });
 });
+
+describe("workloadKeyExportable", () => {
+  test("reads OID 6.2 strictly", async () => {
+    const m = await import("./ratls_client.ts");
+    const ext = (v: number[] | string) => ({ oid: m.OID_WORKLOAD_KEY_EXPORTABLE, label: "", value: Buffer.from(v as any) });
+    assert.equal(m.workloadKeyExportable([ext("volume,holder-folders")]), "unknown");
+    assert.equal(m.workloadKeyExportable([{ oid: m.OID_WORKLOAD_KEY_SOURCE, label: "", value: Buffer.from("vault:x") }]), "unknown");
+    assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0xff])]), "exportable");
+    assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0x00])]), "not exportable");
+    assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0x01])]), "unknown");
+    assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0xff, 0x00])]), "unknown");
+    assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0xff]), ext([0x01, 0x01, 0x00])]), "unknown");
+  });
+});
