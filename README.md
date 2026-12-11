@@ -191,7 +191,7 @@ Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-qu
 
 | SDK | Offers X25519MLKEM768 when | Reports the negotiated group |
 |-----|----------------------------|------------------------------|
-| Go | The program's own `go.mod` has a `go` line of 1.24 or later (the line of the main module decides, not this library's) | `tls.ConnectionState.CurveID` (Go 1.25+) |
+| Go | The program's own `go.mod` has a `go` line of 1.24 or later (the line of the main module decides, not this library's) | `client.KeyExchangeGroup()` (built with Go 1.25 or later; empty before) |
 | Rust | From v0.17.1 (rustls on aws-lc-rs), group listed first | rustls `negotiated_key_exchange_group()` |
 | TypeScript | Node is built with OpenSSL 3.5 or later (Node 24; check `process.versions.openssl`). `keyExchangeGroups: "X25519MLKEM768"` accepts nothing else | `client.keyExchangeGroup`; recent Node 24 releases name the hybrid group (24.22 does), earlier ones (24.12) name classical groups only |
 | Python | The `ssl` module is linked to OpenSSL 3.5 or later (check `ssl.OPENSSL_VERSION`); the same holds for pyOpenSSL and the OpenSSL it loads | Not exposed by the SDK |
