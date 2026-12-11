@@ -27,6 +27,8 @@ pub const OID_EGRESS_CA_HASH: &str = "1.3.6.1.4.1.65230.2.2";
 pub const OID_ATTESTATION_SERVERS_HASH: &str = "1.3.6.1.4.1.65230.2.3";
 /// Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.
 pub const OID_COMBINED_WORKLOADS_HASH: &str = "1.3.6.1.4.1.65230.2.4";
+/// Identity Provider Hash (1.3.6.1.4.1.65230.2.5): 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline).
+pub const OID_IDP_HASH: &str = "1.3.6.1.4.1.65230.2.5";
 
 // Arc 3, Platform keys and state: Key origin and authenticated state of the platform.
 /// Data Encryption Key Origin (1.3.6.1.4.1.65230.3.1): UTF-8 string, "byok:<fingerprint>" or "generated".
@@ -116,6 +118,7 @@ pub const ALL_OIDS: &[OidEntry] = &[
     OidEntry { oid: OID_EGRESS_CA_HASH, name: "EGRESS_CA_HASH", label: "Egress CA Bundle Hash", category: "platform-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_ATTESTATION_SERVERS_HASH, name: "ATTESTATION_SERVERS_HASH", label: "Attestation Servers Hash", category: "platform-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_COMBINED_WORKLOADS_HASH, name: "COMBINED_WORKLOADS_HASH", label: "Combined Workloads Hash", category: "platform-configuration", reserved: false, app_defined: false },
+    OidEntry { oid: OID_IDP_HASH, name: "IDP_HASH", label: "Identity Provider Hash", category: "platform-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_DEK_ORIGIN, name: "DEK_ORIGIN", label: "Data Encryption Key Origin", category: "platform-keys-state", reserved: false, app_defined: false },
     OidEntry { oid: OID_AUTHENTICATED_STATE_ROOT, name: "AUTHENTICATED_STATE_ROOT", label: "Authenticated State Root", category: "platform-keys-state", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_APP_ID, name: "WORKLOAD_APP_ID", label: "Workload App ID", category: "workload-identity", reserved: false, app_defined: false },
@@ -150,6 +153,7 @@ pub fn oid_label(oid: &str) -> String {
         "1.3.6.1.4.1.65230.2.2" => "Egress CA Bundle Hash".to_string(),
         "1.3.6.1.4.1.65230.2.3" => "Attestation Servers Hash".to_string(),
         "1.3.6.1.4.1.65230.2.4" => "Combined Workloads Hash".to_string(),
+        "1.3.6.1.4.1.65230.2.5" => "Identity Provider Hash".to_string(),
         "1.3.6.1.4.1.65230.3.1" => "Data Encryption Key Origin".to_string(),
         "1.3.6.1.4.1.65230.3.2" => "Authenticated State Root".to_string(),
         "1.3.6.1.4.1.65230.4.1" => "Workload App ID".to_string(),

@@ -34,6 +34,8 @@ const (
 	OidAttestationServersHash = "1.3.6.1.4.1.65230.2.3"
 	// OidCombinedWorkloadsHash is Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.
 	OidCombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4"
+	// OidIdpHash is Identity Provider Hash (1.3.6.1.4.1.65230.2.5): 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline).
+	OidIdpHash = "1.3.6.1.4.1.65230.2.5"
 )
 
 // Arc 3, Platform keys and state: Key origin and authenticated state of the platform.
@@ -127,6 +129,7 @@ var AllOids = []OidEntry{
 	{OID: OidEgressCAHash, Name: "EGRESS_CA_HASH", Label: "Egress CA Bundle Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidAttestationServersHash, Name: "ATTESTATION_SERVERS_HASH", Label: "Attestation Servers Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidCombinedWorkloadsHash, Name: "COMBINED_WORKLOADS_HASH", Label: "Combined Workloads Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
+	{OID: OidIdpHash, Name: "IDP_HASH", Label: "Identity Provider Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidDEKOrigin, Name: "DEK_ORIGIN", Label: "Data Encryption Key Origin", Category: "platform-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidAuthenticatedStateRoot, Name: "AUTHENTICATED_STATE_ROOT", Label: "Authenticated State Root", Category: "platform-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadAppID, Name: "WORKLOAD_APP_ID", Label: "Workload App ID", Category: "workload-identity", Reserved: false, AppDefined: false},
@@ -171,6 +174,8 @@ func OidLabel(oid string) string {
 		return "Attestation Servers Hash"
 	case "1.3.6.1.4.1.65230.2.4":
 		return "Combined Workloads Hash"
+	case "1.3.6.1.4.1.65230.2.5":
+		return "Identity Provider Hash"
 	case "1.3.6.1.4.1.65230.3.1":
 		return "Data Encryption Key Origin"
 	case "1.3.6.1.4.1.65230.3.2":

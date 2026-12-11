@@ -30,6 +30,8 @@ namespace Privasys.RaTls
         public const string AttestationServersHash = "1.3.6.1.4.1.65230.2.3";
         /// <summary>Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.</summary>
         public const string CombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4";
+        /// <summary>Identity Provider Hash (1.3.6.1.4.1.65230.2.5): 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline).</summary>
+        public const string IdpHash = "1.3.6.1.4.1.65230.2.5";
         /// <summary>Data Encryption Key Origin (1.3.6.1.4.1.65230.3.1): UTF-8 string, "byok:<fingerprint>" or "generated".</summary>
         public const string DEKOrigin = "1.3.6.1.4.1.65230.3.1";
         /// <summary>Authenticated State Root (1.3.6.1.4.1.65230.3.2): 40 bytes, 32-byte Merkle root followed by a big-endian u64 version.</summary>
@@ -97,6 +99,7 @@ namespace Privasys.RaTls
             ["1.3.6.1.4.1.65230.2.2"] = "Egress CA Bundle Hash",
             ["1.3.6.1.4.1.65230.2.3"] = "Attestation Servers Hash",
             ["1.3.6.1.4.1.65230.2.4"] = "Combined Workloads Hash",
+            ["1.3.6.1.4.1.65230.2.5"] = "Identity Provider Hash",
             ["1.3.6.1.4.1.65230.3.1"] = "Data Encryption Key Origin",
             ["1.3.6.1.4.1.65230.3.2"] = "Authenticated State Root",
             ["1.3.6.1.4.1.65230.4.1"] = "Workload App ID",
