@@ -40,6 +40,10 @@ pub const ENV_ATTESTATION_SERVERS: &str = "PRIVASYS_ATTESTATION_SERVERS";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Gives the bearer token for one attestation server.
+///
+/// `token()` runs on a thread of its own and is waited for only until the
+/// server's deadline: a source that hangs is refused at the deadline, but
+/// its thread keeps running until `token()` returns. Make it return.
 pub trait TokenSource: Send + Sync + std::fmt::Debug {
     /// The token to send now.
     fn token(&self) -> Result<String, String>;
