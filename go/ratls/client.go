@@ -20,6 +20,7 @@ package ratls
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
@@ -233,6 +234,8 @@ func tcbStatusAcceptable(status TCBStatus, acceptable []TCBStatus) error {
 // serverCall is one request to one attestation server, with the policy its
 // answer is judged by (see QuoteVerification).
 type serverCall struct {
+	// ctx bounds the request (and, in verifyAll, the token fetch before it).
+	ctx context.Context
 	// Endpoint is the URL of the quote verification service (POST).
 	Endpoint string
 	// Token is an optional Bearer token for the verification service.
@@ -834,7 +837,7 @@ func verifyQuote(quoteRaw []byte, config *serverCall, allowedPlatforms []string,
 
 	httpClient := config.client()
 
-	req, err := http.NewRequest("POST", config.Endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(config.context(), "POST", config.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("quote verification: %w", err)
 	}
@@ -935,7 +938,7 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *serverCall, allowedPlatf
 
 	httpClient := config.client()
 
-	req, err := http.NewRequest("POST", config.Endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(config.context(), "POST", config.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, fmt.Errorf("tdx-gpu verification: %w", err)
 	}

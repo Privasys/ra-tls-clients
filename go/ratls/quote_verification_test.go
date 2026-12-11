@@ -222,3 +222,18 @@ func TestDeploymentBase(t *testing.T) {
 		t.Error("a plain-http operator server was accepted")
 	}
 }
+
+// A token source that hangs is cut off at the server's deadline.
+func TestAHangingTokenIsCutOff(t *testing.T) {
+	s := newServer(t, nil)
+	hang := tokenCtx(func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() })
+	start := time.Now()
+	_, err := verifyWith(t, QuoteVerification{Base: []AttestationServer{{URL: s.URL, Token: hang, TimeoutSecs: 1}}})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("err %v after %s", err, time.Since(start))
+	}
+}
+
+type tokenCtx func(context.Context) (string, error)
+
+func (f tokenCtx) Token(ctx context.Context) (string, error) { return f(ctx) }

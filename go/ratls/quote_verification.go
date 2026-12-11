@@ -31,6 +31,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // PrivasysAttestationServer is Privasys's attestation server, built in.
@@ -216,6 +217,7 @@ func (q *QuoteVerification) call(ctx context.Context, s AttestationServer) (*ser
 		AcceptableTCBStatuses: q.AcceptableTCBStatuses,
 		TimeoutSecs:           s.TimeoutSecs,
 		HTTPClient:            s.HTTPClient,
+		ctx:                   ctx,
 	}
 	if s.Token != nil {
 		tok, err := s.Token.Token(ctx)
@@ -247,7 +249,6 @@ func (q *QuoteVerification) verifyAll(ev *Evidence, allowedPlatforms []string) (
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
 	verdicts := make([]ServerVerdict, len(list))
 	errs := make([]error, len(list))
 	var wg sync.WaitGroup
@@ -256,6 +257,8 @@ func (q *QuoteVerification) verifyAll(ev *Evidence, allowedPlatforms []string) (
 		go func(i int, s AttestationServer) {
 			defer wg.Done()
 			verdicts[i].URL = s.URL
+			ctx, cancel := context.WithTimeout(context.Background(), s.timeout())
+			defer cancel()
 			c, err := q.call(ctx, s)
 			if err != nil {
 				errs[i] = err
@@ -293,3 +296,23 @@ func (q *QuoteVerification) verifyAll(ev *Evidence, allowedPlatforms []string) (
 // noRedirects stops a request at the first redirect, which then fails as a
 // non-success answer.
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// timeout is one server's deadline, covering its token fetch and its request.
+func (s AttestationServer) timeout() time.Duration {
+	if s.TimeoutSecs > 0 {
+		return time.Duration(s.TimeoutSecs) * time.Second
+	}
+	if s.HTTPClient != nil && s.HTTPClient.Timeout > 0 {
+		return s.HTTPClient.Timeout
+	}
+	return 10 * time.Second
+}
+
+// context returns the call's context, or a background one when none was set
+// (a direct call in tests).
+func (c *serverCall) context() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
+}
