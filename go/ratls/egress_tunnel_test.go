@@ -161,7 +161,7 @@ func TestManagerTunnelConnect(t *testing.T) {
 	if !bytes.Equal(cli.PeerCertificatesDER()[0], m.leaf) {
 		t.Error("peer leaf")
 	}
-	if _, err := cli.VerifyCertificate(&VerificationPolicy{TEE: TeeTypeTDX}); err != nil {
+	if _, err := cli.VerifyCertificate(&VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err != nil {
 		t.Fatalf("the evidence the manager handed over does not verify: %v", err)
 	}
 	if err := cli.Reattest(); err == nil {
@@ -183,7 +183,7 @@ func TestManagerTunnelConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cli2.Close()
-	if _, err := cli2.VerifyCertificate(&VerificationPolicy{TEE: TeeTypeTDX}); err == nil {
+	if _, err := cli2.VerifyCertificate(&VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("evidence not bound to the peer's key verified")
 	}
 }

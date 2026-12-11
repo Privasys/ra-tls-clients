@@ -85,19 +85,18 @@ func main() {
 	}
 
 	// Build verification policy
-	policy := &ratls.VerificationPolicy{
-		TEE: tee,
+	// Privasys's attestation servers (or the operator's, in a private deployment)
+	// always verify the quote; the --attestation-url server is added to them.
+	base, err := ratls.DeploymentBase(ratls.StaticToken(attestationToken))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-
-	// Optional quote verification
+	policy := &ratls.VerificationPolicy{TEE: tee, QuoteVerification: ratls.QuoteVerification{Base: base}}
 	if attestationURL != "" {
 		fmt.Println("\n=== Quote Verification ===")
 		fmt.Printf("[*] Endpoint: %s\n", attestationURL)
-		policy.QuoteVerification = &ratls.QuoteVerificationConfig{
-			Endpoint:    attestationURL,
-			Token:       attestationToken,
-			TimeoutSecs: 30,
-		}
+		policy.QuoteVerification.AddExtra(ratls.AttestationServer{URL: attestationURL, TimeoutSecs: 30})
 	}
 
 	// Verify

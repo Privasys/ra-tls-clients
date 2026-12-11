@@ -28,6 +28,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -229,10 +230,9 @@ func tcbStatusAcceptable(status TCBStatus, acceptable []TCBStatus) error {
 	return fmt.Errorf("TCB status %q not accepted: not in the secure floor and not in the configured acceptable set", status)
 }
 
-// QuoteVerificationConfig configures remote quote verification via an HTTP service.
-//
-// Point Endpoint at a quote verification service (e.g. an attestation server).
-type QuoteVerificationConfig struct {
+// serverCall is one request to one attestation server, with the policy its
+// answer is judged by (see QuoteVerification).
+type serverCall struct {
 	// Endpoint is the URL of the quote verification service (POST).
 	Endpoint string
 	// Token is an optional Bearer token for the verification service.
@@ -325,8 +325,10 @@ type VerificationPolicy struct {
 	HostData []byte
 	// ExpectedOids are custom OID values to verify.
 	ExpectedOids []ExpectedOid
-	// QuoteVerification is an optional remote quote verification configuration.
-	QuoteVerification *QuoteVerificationConfig
+	// QuoteVerification names the attestation servers that must confirm the
+	// quote (see quote_verification.go). It is required: a policy with no
+	// base server refuses every connection.
+	QuoteVerification QuoteVerification
 	// AllowDebugImages permits certificates whose Image Profile extension
 	// (OID 1.3.6.1.4.1.65230.1.2) reports a non-production image (e.g.
 	// "dev": built with SSH and debug tooling). Default false: any
@@ -398,8 +400,10 @@ type CertInfo struct {
 	Evidence *Evidence
 	// CustomOids holds Privasys configuration OIDs found in the certificate.
 	CustomOids []OidExtension
-	// QuoteVerification holds the remote quote verification result (populated during Verify).
+	// QuoteVerification holds the first base server's verdict (populated during Verify).
 	QuoteVerification *QuoteVerificationResult
+	// QuoteVerifications holds every server's verdict, in the order asked.
+	QuoteVerifications []ServerVerdict
 	// GPUAttestation holds the attestation server's NVIDIA GPU verdict, populated
 	// during Verify when the certificate carries GPU evidence and remote
 	// verification is configured.
@@ -547,8 +551,8 @@ func VerifyCertificateExtensions(cert *x509.Certificate, policy *VerificationPol
 // the CertInfo with Quote, Evidence and Attestation filled on success.
 func VerifyEvidence(cert *x509.Certificate, ev *Evidence, policy *VerificationPolicy) (CertInfo, error) {
 	// A policy that cannot be honoured is refused before anything is looked at.
-	if len(policy.AllowedPlatformIDs) > 0 && policy.QuoteVerification == nil {
-		return CertInfo{}, fmt.Errorf("ratls: AllowedPlatformIDs needs QuoteVerification: the platform identity is read from the verified evidence by the attestation server")
+	if len(policy.QuoteVerification.Base) == 0 && !policy.QuoteVerification.mock {
+		return CertInfo{}, errors.New("ratls: no attestation server: the quote cannot be verified, so the connection is refused")
 	}
 	info := InspectCertificate(cert)
 	if info.V1Leaf {
@@ -614,22 +618,13 @@ func VerifyEvidence(cert *x509.Certificate, ev *Evidence, policy *VerificationPo
 
 	// 5. Attestation server: quote signature, collateral, TCB; GPU verdict;
 	//    platform allow-list (platform.go).
-	if policy.QuoteVerification != nil {
-		if len(ev.GPUEvidence) > 0 {
-			result, gpuResult, err := verifyTDXGPU(ev.Quote, ev.GPUEvidence, policy.QuoteVerification, policy.AllowedPlatformIDs, ev.TEE)
-			if err != nil {
-				return info, err
-			}
-			info.QuoteVerification = result
-			info.GPUAttestation = gpuResult
-		} else {
-			result, err := verifyQuote(ev.Quote, policy.QuoteVerification, policy.AllowedPlatformIDs, ev.TEE)
-			if err != nil {
-				return info, err
-			}
-			info.QuoteVerification = result
-		}
+	verdicts, err := policy.QuoteVerification.verifyAll(ev, policy.AllowedPlatformIDs)
+	if err != nil {
+		return info, err
 	}
+	info.QuoteVerifications = verdicts
+	info.QuoteVerification = verdicts[0].Result
+	info.GPUAttestation = verdicts[0].GPU
 
 	return info, nil
 }
@@ -778,15 +773,21 @@ func bytesEqual(a, b []byte) bool {
 const maxVerifierResponse = 1 << 20
 
 // client returns the HTTP client the verification request is sent with.
-func (c *QuoteVerificationConfig) client() *http.Client {
+func (c *serverCall) client() *http.Client {
+	var hc http.Client
 	if c.HTTPClient != nil {
-		return c.HTTPClient
+		hc = *c.HTTPClient
 	}
-	timeout := time.Duration(c.TimeoutSecs) * time.Second
-	if timeout == 0 {
-		timeout = 10 * time.Second
+	// Every request has a deadline, and a redirect is never followed: it
+	// fails as a non-success answer.
+	if hc.Timeout == 0 {
+		hc.Timeout = time.Duration(c.TimeoutSecs) * time.Second
+		if hc.Timeout == 0 {
+			hc.Timeout = 10 * time.Second
+		}
 	}
-	return &http.Client{Timeout: timeout}
+	hc.CheckRedirect = noRedirects
+	return &hc
 }
 
 // maxVerifierExcerpt bounds how much of a verification service's answer an
@@ -819,7 +820,7 @@ func readVerifierBody(r io.Reader) ([]byte, error) {
 // verifyQuote verifies the raw quote against a remote quote verification service.
 // allowedPlatforms, when non-empty, is sent to the server and enforced here too;
 // tee names the evidence family so the platform identity can be read from the quote.
-func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatforms []string, tee string) (*QuoteVerificationResult, error) {
+func verifyQuote(quoteRaw []byte, config *serverCall, allowedPlatforms []string, tee string) (*QuoteVerificationResult, error) {
 	payload := map[string]interface{}{
 		"quote": base64.StdEncoding.EncodeToString(quoteRaw),
 	}
@@ -918,7 +919,7 @@ func verifyQuote(quoteRaw []byte, config *QuoteVerificationConfig, allowedPlatfo
 // bound to the certificate's public key via ReportData (verified locally in
 // verifyReportData); this call establishes that the GPU is a genuine NVIDIA
 // device in Confidential Computing mode with an authentic, nonce-bound report.
-func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig, allowedPlatforms []string, tee string) (*QuoteVerificationResult, *GPUAttestationResult, error) {
+func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *serverCall, allowedPlatforms []string, tee string) (*QuoteVerificationResult, *GPUAttestationResult, error) {
 	payload := map[string]interface{}{
 		"quote":    base64.StdEncoding.EncodeToString(quoteRaw),
 		"type":     "tdx-gpu",
@@ -1016,15 +1017,15 @@ func verifyTDXGPU(quoteRaw, gpuEvidence []byte, config *QuoteVerificationConfig,
 
 // VerifyCertificate verifies the server's leaf certificate and the evidence
 // obtained for this connection against a policy (see VerifyEvidence). Call it
-// before sending any application data. In AttestationNone mode only the
-// certificate extensions are verified and the result carries no evidence.
+// before sending any application data. A connection opened in AttestationNone
+// mode has no evidence and is refused.
 func (c *Client) VerifyCertificate(policy *VerificationPolicy) (CertInfo, error) {
 	if len(c.peerCerts) == 0 {
 		return CertInfo{}, fmt.Errorf("no peer certificate")
 	}
 	c.lastPolicy = policy
 	if c.mode == AttestationNone {
-		return VerifyCertificateExtensions(c.peerCerts[0], policy)
+		return CertInfo{}, errors.New("ratls: the connection was opened with AttestationNone: there is no evidence to verify, so it is refused")
 	}
 	return VerifyEvidence(c.peerCerts[0], c.evidence, policy)
 }

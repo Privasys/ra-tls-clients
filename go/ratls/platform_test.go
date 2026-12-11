@@ -102,7 +102,7 @@ func TestVerifyQuoteReportsAndEnforcesThePlatform(t *testing.T) {
 	platform := map[string]string{"ppid": "414afbe506e8ac361add41f3133aab6f", "platformInstanceId": testPIID, "fmspc": "00806f050000"}
 	srv, last := fakeAttestationServer(t, platform)
 	defer srv.Close()
-	config := &QuoteVerificationConfig{Endpoint: srv.URL}
+	config := &serverCall{Endpoint: srv.URL}
 	quote := []byte("quote-bytes")
 
 	// No list: the identity is reported, nothing enforced.
@@ -141,7 +141,7 @@ func TestVerifyQuoteReportsAndEnforcesThePlatform(t *testing.T) {
 func TestVerifyQuoteFailsClosedOnAServerWithoutPlatformIdentity(t *testing.T) {
 	srv, _ := fakeAttestationServer(t, nil) // an older server: no "platform" object, list ignored
 	defer srv.Close()
-	config := &QuoteVerificationConfig{Endpoint: srv.URL}
+	config := &serverCall{Endpoint: srv.URL}
 	if r, err := verifyQuote([]byte("q"), config, nil, "tdx"); err != nil || r.PlatformID() != "" {
 		t.Errorf("without a list an old server is fine: %v %+v", err, r)
 	}
@@ -150,10 +150,10 @@ func TestVerifyQuoteFailsClosedOnAServerWithoutPlatformIdentity(t *testing.T) {
 	}
 }
 
-func TestAllowedPlatformIDsNeedQuoteVerification(t *testing.T) {
+func TestAPolicyWithNoServerIsRefusedFirst(t *testing.T) {
 	policy := &VerificationPolicy{TEE: TeeTypeTDX, AllowedPlatformIDs: []string{testPIID}}
 	_, err := VerifyEvidence(nil, nil, policy)
-	if err == nil || !strings.Contains(err.Error(), "AllowedPlatformIDs needs QuoteVerification") {
+	if err == nil || !strings.Contains(err.Error(), "no attestation server") {
 		t.Errorf("the policy gate must fire before anything else: %v", err)
 	}
 }
@@ -238,7 +238,7 @@ func TestLocalPlatformIsAuthoritativeAndCrossChecked(t *testing.T) {
 	// The server agrees: the quote's identity is used and marked as read from the quote.
 	srv, _ := fakeAttestationServer(t, map[string]string{"ppid": v.PPID, "platformInstanceId": v.PlatformInstanceID, "fmspc": v.FMSPC})
 	defer srv.Close()
-	r, err := verifyQuote(quote, &QuoteVerificationConfig{Endpoint: srv.URL}, []string{v.PlatformID}, "tdx")
+	r, err := verifyQuote(quote, &serverCall{Endpoint: srv.URL}, []string{v.PlatformID}, "tdx")
 	if err != nil || !r.PlatformFromQuote || r.PlatformID() != v.PlatformID {
 		t.Fatalf("agreeing server: %v %+v", err, r)
 	}
@@ -246,18 +246,18 @@ func TestLocalPlatformIsAuthoritativeAndCrossChecked(t *testing.T) {
 	// An older server that reports nothing: the quote alone satisfies the list.
 	old, _ := fakeAttestationServer(t, nil)
 	defer old.Close()
-	r, err = verifyQuote(quote, &QuoteVerificationConfig{Endpoint: old.URL}, []string{v.PlatformID}, "tdx")
+	r, err = verifyQuote(quote, &serverCall{Endpoint: old.URL}, []string{v.PlatformID}, "tdx")
 	if err != nil || !r.PlatformFromQuote {
 		t.Fatalf("old server with a readable quote: %v %+v", err, r)
 	}
-	if _, err := verifyQuote(quote, &QuoteVerificationConfig{Endpoint: old.URL}, []string{"0000"}, "tdx"); err == nil {
+	if _, err := verifyQuote(quote, &serverCall{Endpoint: old.URL}, []string{"0000"}, "tdx"); err == nil {
 		t.Error("the quote's identity is enforced even when the server reports none")
 	}
 
 	// A server that disagrees with the quote is an error, whatever the list says.
 	liar, _ := fakeAttestationServer(t, map[string]string{"ppid": v.PPID, "platformInstanceId": testPIID, "fmspc": v.FMSPC})
 	defer liar.Close()
-	if _, err := verifyQuote(quote, &QuoteVerificationConfig{Endpoint: liar.URL}, nil, "tdx"); err == nil || !strings.Contains(err.Error(), "platform identity mismatch") {
+	if _, err := verifyQuote(quote, &serverCall{Endpoint: liar.URL}, nil, "tdx"); err == nil || !strings.Contains(err.Error(), "platform identity mismatch") {
 		t.Errorf("disagreeing server: %v", err)
 	}
 }
@@ -270,7 +270,7 @@ func TestVerifyQuoteUsesTheCallersHTTPClient(t *testing.T) {
 		used = true
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	config := &QuoteVerificationConfig{Endpoint: srv.URL, HTTPClient: client}
+	config := &serverCall{Endpoint: srv.URL, HTTPClient: client}
 	if _, err := verifyQuote([]byte("q"), config, nil, "tdx"); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestVerifyQuoteRefusesAnOversizedAnswer(t *testing.T) {
 		_, _ = w.Write(bytes.Repeat([]byte(" "), maxVerifierResponse+10))
 	}))
 	defer srv.Close()
-	config := &QuoteVerificationConfig{Endpoint: srv.URL}
+	config := &serverCall{Endpoint: srv.URL}
 	if _, err := verifyQuote([]byte("q"), config, nil, "tdx"); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("want the size refusal, got %v", err)
 	}
@@ -303,7 +303,7 @@ func TestVerifyQuoteErrorCarriesAnExcerpt(t *testing.T) {
 		_, _ = w.Write(bytes.Repeat([]byte("x"), 10000))
 	}))
 	defer srv.Close()
-	_, err := verifyQuote([]byte("q"), &QuoteVerificationConfig{Endpoint: srv.URL}, nil, "tdx")
+	_, err := verifyQuote([]byte("q"), &serverCall{Endpoint: srv.URL}, nil, "tdx")
 	if err == nil || len(err.Error()) > maxVerifierExcerpt+200 || !strings.Contains(err.Error(), "(10000 bytes)") {
 		t.Fatalf("want a short excerpt, got %.120v", err)
 	}

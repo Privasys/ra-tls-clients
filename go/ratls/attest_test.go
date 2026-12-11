@@ -138,7 +138,7 @@ func TestVerifyEvidencePredictsReportData(t *testing.T) {
 	rd, _ := ExpectedReportData(spki, ev)
 	ev.Quote = tdxQuoteWith(rd)
 
-	info, err := VerifyEvidence(cert, ev, &VerificationPolicy{TEE: TeeTypeTDX})
+	info, err := VerifyEvidence(cert, ev, &VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)})
 	if err != nil {
 		t.Fatalf("predicted report_data must verify: %v", err)
 	}
@@ -149,21 +149,21 @@ func TestVerifyEvidencePredictsReportData(t *testing.T) {
 	// A quote minted for another connection (other exporter value) fails.
 	other := *ev
 	other.Hctx = bytes.Repeat([]byte{10}, HctxLen)
-	if _, err := VerifyEvidence(cert, &other, &VerificationPolicy{TEE: TeeTypeTDX}); err == nil {
+	if _, err := VerifyEvidence(cert, &other, &VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("evidence bound to another exporter value must be rejected")
 	}
 	// Wrong family against the policy.
-	if _, err := VerifyEvidence(cert, ev, &VerificationPolicy{TEE: TeeTypeSGX}); err == nil {
+	if _, err := VerifyEvidence(cert, ev, &VerificationPolicy{TEE: TeeTypeSGX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("tdx evidence must not satisfy an SGX policy")
 	}
 	// No evidence at all.
-	if _, err := VerifyEvidence(cert, nil, &VerificationPolicy{TEE: TeeTypeTDX}); err == nil {
+	if _, err := VerifyEvidence(cert, nil, &VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("nil evidence must be rejected")
 	}
 	// tdx-gpu needs gpu_evidence.
 	bad := *ev
 	bad.TEE = "tdx-gpu"
-	if _, err := VerifyEvidence(cert, &bad, &VerificationPolicy{TEE: TeeTypeTDX}); err == nil {
+	if _, err := VerifyEvidence(cert, &bad, &VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("tdx-gpu without gpu_evidence must be rejected")
 	}
 	// Certificate extension policy still applies.
@@ -172,10 +172,10 @@ func TestVerifyEvidencePredictsReportData(t *testing.T) {
 	evDev := &Evidence{Mode: AttestationChallenge, TEE: "tdx", Context: ctx, Hctx: hctx}
 	rdDev, _ := ExpectedReportData(spkiDev, evDev)
 	evDev.Quote = tdxQuoteWith(rdDev)
-	if _, err := VerifyEvidence(dev, evDev, &VerificationPolicy{TEE: TeeTypeTDX}); err == nil {
+	if _, err := VerifyEvidence(dev, evDev, &VerificationPolicy{TEE: TeeTypeTDX, QuoteVerification: confirming(t)}); err == nil {
 		t.Fatal("dev image must be rejected without AllowDebugImages")
 	}
-	if _, err := VerifyEvidence(dev, evDev, &VerificationPolicy{TEE: TeeTypeTDX, AllowDebugImages: true}); err != nil {
+	if _, err := VerifyEvidence(dev, evDev, &VerificationPolicy{TEE: TeeTypeTDX, AllowDebugImages: true, QuoteVerification: confirming(t)}); err != nil {
 		t.Fatalf("dev image allowed by policy: %v", err)
 	}
 }

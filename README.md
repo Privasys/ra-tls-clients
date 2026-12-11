@@ -44,7 +44,7 @@ Every SDK takes an attestation mode when it connects:
 
 **Challenge** (the default in Rust, Go and TypeScript) sends a fresh 32-byte context and expects `report_data = SHA-512( SHA-256(SPKI_DER) || context || hctx )`, where `hctx` is the RFC 8446 TLS exporter of this connection with the label `EXPORTER-privasys-ratls-attest-v2` and the context as exporter context. Both ends derive `hctx` from the key schedule and never send it, so the quote is bound to the connection. The server side of this binding was checked with a ProVerif model, see [Privasys/security](https://github.com/Privasys/security).
 
-**None** completes the handshake and chain check only. It is for callers that verify evidence out of band.
+**None** completes the handshake and chain check only. It is for callers that verify evidence out of band; the Go SDK refuses to verify a connection opened in this mode.
 
 When GPU evidence accompanies the quote (confidential AI workloads), `SHA-256(gpu_evidence)` is appended to the input of `report_data` in both modes. The mutual direction works the same way: a server that requires an attested client answers `client_evidence: required`, and the client presents a quote for its own certificate bound to the connection with the label `EXPORTER-privasys-ratls-attest-v2-client`.
 
@@ -53,6 +53,21 @@ When GPU evidence accompanies the quote (confidential AI workloads), `SHA-256(gp
 Each verified connection is tagged `X-Privasys-Attestation: none|deterministic|challenge` so a caller or a log can tell which mode produced the verdict.
 
 The chain check follows the mode. An attested connection must chain to the Privasys fleet anchors (or a CA you supply); a valid public-PKI certificate for the same name cannot stand in. A connection that asks for no evidence (`none`) is an ordinary TLS connection as far as the chain is concerned, so a host that is not an enclave (the identity provider, for instance) verifies against the public PKI with the usual hostname check. Every SDK exposes a `trust` option: `auto` (the default described here), `fleet`, or `public` (refused with an attested mode).
+
+### Attestation servers
+
+Only an attestation server verifies a quote: it checks the signature, the collateral and the TCB. The measurement and `report_data` checks this library makes first are necessary, but they never stand in for it. The rules, from v1.0.0 of the Go SDK (the other languages follow, and until then keep their pre-1.0 behaviour):
+
+- **Every listed server is asked**, with no stop after the first and no sampling, and **every one must confirm** the quote. A server that cannot be reached, times out, answers an error, a redirect or a non-success status, or answers something that does not parse refuses the connection. Servers that report the platform must agree on it.
+- **There is always a server.** A policy with no base server is refused before anything is sent, and so is a connection opened in **None** mode. The only way to skip the servers is `MockQuoteVerification()`, which exists only in a build with the `ratls_mock` tag.
+- **The base list belongs to the deployment, not to the app.** On the public Privasys platform it is Privasys's servers (`ratls.PrivasysServers`, built in). A private deployment's operator may replace it through `PRIVASYS_ATTESTATION_SERVERS` (comma-separated https URLs), which the runtime sets from the operator's configuration and overwrites in the app's environment; an empty value means Privasys's servers (`ratls.DeploymentBase`). App code adds servers (`QuoteVerification.AddExtra`) and never removes a base one.
+- **A token goes only to its own server.** The Privasys bearer travels on the built-in entries; an added server gets none unless the caller gives it its own.
+- Servers are reached over https (http only on a loopback address), with a deadline (10 s by default), never through a redirect, and never with TLS certificate checks turned off.
+
+What this cannot do: an app's own code can still build its own `QuoteVerification`, and that choice is in its measured code for anyone to audit. Privasys components use `DeploymentBase` (or, on the platform, the client's own token fetch, coming next).
+
+Migration from 0.x (Go): `QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: u, Token: t}` becomes `QuoteVerification: ratls.QuoteVerification{Base: ratls.PrivasysServers(ratls.StaticToken(t))}`, or `Base` from `ratls.DeploymentBase(...)`, plus `AddExtra` for any other server. Code that left `QuoteVerification` unset now refuses every connection until it names its servers. `CertInfo.QuoteVerifications` lists every server's verdict. **Versions before 1.0 skip the attestation server when none is configured.**
+
 
 ### Platform allow-list
 
@@ -128,8 +143,8 @@ Press Enter to accept the default value shown in brackets.
   Host [machine-id.privasys.org]:
   Port [443]:
   CA certificate path (empty to skip) [../tests/certificates/privasys.root-ca.dev.crt]:
-  Attestation server URL (empty to skip) [https://as.privasys.org]:
-  Attestation server bearer token []:
+  Privasys attestation server bearer token []:
+  Attestation server URL to add to Privasys's (empty for none) []:
 ```
 
 #### Non-interactive mode
@@ -146,8 +161,8 @@ go run . --help
 | `--host` | `machine-id.privasys.org` | Server host |
 | `--port` | `443` | Server port |
 | `--ca-cert` | `../tests/certificates/privasys.root-ca.dev.crt` | PEM CA certificate (empty to skip) |
-| `--attestation-server-url` | `https://as.privasys.org` | Attestation verification endpoint (empty to skip) |
-| `--attestation-server-bearer-token` | *(empty)* | Bearer token for attestation server |
+| `--attestation-server-url` | *(empty)* | An attestation server asked in addition to Privasys's (or the operator's) |
+| `--attestation-server-bearer-token` | *(empty)* | Bearer token for Privasys's attestation server (required: without it the quote cannot be verified) |
 
 ### Client Libraries
 

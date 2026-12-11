@@ -30,7 +30,7 @@ const (
 	defaultHost             = "machine-id.privasys.org"
 	defaultPort             = 443
 	defaultCACert           = "../tests/certificates/privasys.root-ca.dev.crt"
-	defaultAttestationURL   = "https://as.privasys.org"
+	defaultAttestationURL   = ""
 	defaultAttestationToken = ""
 )
 
@@ -55,8 +55,8 @@ func main() {
 	host := flag.String("host", "", "Server host")
 	port := flag.Int("port", 0, "Server port")
 	caCert := flag.String("ca-cert", "", "PEM CA certificate for chain verification (empty to skip)")
-	attestationURL := flag.String("attestation-server-url", "", "Quote verification endpoint URL (empty to skip)")
-	attestationToken := flag.String("attestation-server-bearer-token", "", "Bearer token for attestation server authentication")
+	attestationURL := flag.String("attestation-server-url", "", "an attestation server asked in addition to Privasys's (or the operator's)")
+	attestationToken := flag.String("attestation-server-bearer-token", "", "bearer token for Privasys's attestation server (required)")
 	flag.Parse()
 
 	// Detect whether the user passed any flags at all.
@@ -78,10 +78,8 @@ func main() {
 			*port = defaultPort
 		}
 		*caCert = prompt(reader, "CA certificate path (empty to skip)", defaultCACert)
-		*attestationURL = prompt(reader, "Attestation server URL (empty to skip)", defaultAttestationURL)
-		if *attestationURL != "" {
-			*attestationToken = prompt(reader, "Attestation server bearer token", defaultAttestationToken)
-		}
+		*attestationToken = prompt(reader, "Privasys attestation server bearer token", defaultAttestationToken)
+		*attestationURL = prompt(reader, "Attestation server URL to add to Privasys's (empty for none)", defaultAttestationURL)
 
 		fmt.Println()
 	} else {
@@ -153,16 +151,16 @@ func main() {
 	}
 	fmt.Printf("  Evidence: %s, quote_time %s\n", ev.TEE, ev.QuoteTimeRaw)
 
-	policy := &ratls.VerificationPolicy{
-		TEE: tee,
+	// Privasys's attestation servers (or the operator's, in a private deployment)
+	// always verify the quote; the --attestation-url server is added to them.
+	base, err := ratls.DeploymentBase(ratls.StaticToken(*attestationToken))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-
+	policy := &ratls.VerificationPolicy{TEE: tee, QuoteVerification: ratls.QuoteVerification{Base: base}}
 	if *attestationURL != "" {
-		policy.QuoteVerification = &ratls.QuoteVerificationConfig{
-			Endpoint:    *attestationURL,
-			Token:       *attestationToken,
-			TimeoutSecs: 30,
-		}
+		policy.QuoteVerification.AddExtra(ratls.AttestationServer{URL: *attestationURL, TimeoutSecs: 30})
 	}
 
 	// ---- Quote Verification ----
