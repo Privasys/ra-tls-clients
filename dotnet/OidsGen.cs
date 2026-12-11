@@ -48,9 +48,9 @@ namespace Privasys.RaTls
         public const string WorkloadConfigurationHash = "1.3.6.1.4.1.65230.5.2";
         /// <summary>Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.</summary>
         public const string WorkloadReserved53 = "1.3.6.1.4.1.65230.5.3";
-        /// <summary>App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.</summary>
+        /// <summary>App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).</summary>
         public const string WorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1";
-        /// <summary>App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.</summary>
+        /// <summary>App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).</summary>
         public const string WorkloadAppSlot2 = "1.3.6.1.4.1.65230.5.4.2";
         /// <summary>Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.</summary>
         public const string WorkloadStatementKeyHash = "1.3.6.1.4.1.65230.5.4.3";

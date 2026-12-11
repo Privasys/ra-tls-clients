@@ -51,9 +51,9 @@ pub const OID_WORKLOAD_CONFIG_MERKLE_ROOT: &str = "1.3.6.1.4.1.65230.5.1";
 pub const OID_WORKLOAD_CONFIGURATION_HASH: &str = "1.3.6.1.4.1.65230.5.2";
 /// Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
 pub const OID_WORKLOAD_RESERVED_5_3: &str = "1.3.6.1.4.1.65230.5.3";
-/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 pub const OID_WORKLOAD_APP_SLOT_1: &str = "1.3.6.1.4.1.65230.5.4.1";
-/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 pub const OID_WORKLOAD_APP_SLOT_2: &str = "1.3.6.1.4.1.65230.5.4.2";
 /// Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.
 pub const OID_WORKLOAD_STATEMENT_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.3";

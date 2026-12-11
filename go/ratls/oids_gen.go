@@ -64,9 +64,9 @@ const (
 	OidWorkloadConfigurationHash = "1.3.6.1.4.1.65230.5.2"
 	// OidWorkloadReserved53 is Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
 	OidWorkloadReserved53 = "1.3.6.1.4.1.65230.5.3"
-	// OidWorkloadAppSlot1 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+	// OidWorkloadAppSlot1 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 	OidWorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1"
-	// OidWorkloadAppSlot2 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+	// OidWorkloadAppSlot2 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 	OidWorkloadAppSlot2 = "1.3.6.1.4.1.65230.5.4.2"
 	// OidWorkloadStatementKeyHash is Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.
 	OidWorkloadStatementKeyHash = "1.3.6.1.4.1.65230.5.4.3"
