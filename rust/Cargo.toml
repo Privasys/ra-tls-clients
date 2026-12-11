@@ -11,6 +11,11 @@ description = "RA-TLS client library for enclave-os-mini"
 name = "ratls_client"
 path = "src/ratls_client.rs"
 
+[features]
+# MockQuoteVerification: accepts any quote without an attestation server.
+# For tests against mock enclaves only; never in a release build.
+ratls_mock = []
+
 [dependencies]
 # aws-lc-rs: the provider rustls defaults to, with the hybrid post-quantum key
 # exchange X25519MLKEM768 offered first (prefer-post-quantum).

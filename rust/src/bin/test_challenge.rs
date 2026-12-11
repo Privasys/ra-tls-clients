@@ -17,7 +17,8 @@
 use std::io;
 
 use ratls_client::{
-    print_cert_info, QuoteVerificationConfig, RaTlsClient, TeeType, VerificationPolicy,
+    deployment_base, print_cert_info, AttestationServer, QuoteVerification, RaTlsClient,
+    StaticToken, TeeType, VerificationPolicy,
 };
 
 fn main() -> io::Result<()> {
@@ -89,20 +90,25 @@ fn main() -> io::Result<()> {
     let info = client.inspect_certificate();
     print_cert_info(&info);
 
-    // 3. Build verification policy
-    let quote_verification = attestation_url.map(|url| {
+    // 3. Build verification policy: Privasys's attestation servers (or the
+    // operator's, in a private deployment) always verify the quote; the
+    // --attestation-server-url server is added to them.
+    let token = attestation_token.map(|t| {
+        std::sync::Arc::new(StaticToken(t)) as std::sync::Arc<dyn ratls_client::TokenSource>
+    });
+    let base =
+        deployment_base(token).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let mut quote_verification = QuoteVerification::new(base);
+    if let Some(url) = attestation_url {
         println!();
         println!("=== Quote Verification ===");
-        println!("[*] Endpoint: {}", url);
-        QuoteVerificationConfig {
-            endpoint: url,
-            token: attestation_token,
-            accepted_statuses: vec![],
-            enforce_tcb_status: false,
-            acceptable_tcb_statuses: vec![],
+        println!("[*] Added server: {}", url);
+        quote_verification.add_extra(AttestationServer {
+            url,
+            token: None,
             timeout_secs: 30,
-        }
-    });
+        });
+    }
 
     println!();
     println!("=== Verification ===");

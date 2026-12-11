@@ -43,6 +43,14 @@ pub const RATLS_ALPN_PROTO: &[u8] = b"privasys-ratls/1";
 mod oids_gen;
 pub use oids_gen::*;
 
+mod quote_verification;
+#[cfg(feature = "ratls_mock")]
+pub use quote_verification::mock_quote_verification;
+pub use quote_verification::{
+    deployment_base, privasys_servers, AttestationServer, QuoteVerification, ServerVerdict,
+    StaticToken, TokenSource, ENV_ATTESTATION_SERVERS, PRIVASYS_ATTESTATION_SERVER,
+};
+
 pub mod attest;
 pub mod xwing;
 pub use attest::{
@@ -226,11 +234,10 @@ impl QuoteVerificationStatus {
     }
 }
 
-/// Configuration for remote quote verification via an HTTP service.
-///
-/// Point `endpoint` at a quote verification service (e.g. an attestation server).
+/// One request to one attestation server, with the policy its answer is
+/// judged by (see [`QuoteVerification`]).
 #[derive(Debug, Clone)]
-pub struct QuoteVerificationConfig {
+pub(crate) struct QuoteVerificationConfig {
     /// URL of the quote verification endpoint (POST).
     pub endpoint: String,
     /// Optional Bearer token for the verification service.
@@ -247,8 +254,8 @@ pub struct QuoteVerificationConfig {
     /// "ConfigurationAndSWHardeningNeeded"). Only consulted when `enforce_tcb_status`.
     /// "Revoked" is never accepted, even if listed.
     pub acceptable_tcb_statuses: Vec<String>,
-    /// HTTP request timeout in seconds (default: 10).
-    pub timeout_secs: u64,
+    /// What is left of the server's deadline for the request.
+    pub timeout: std::time::Duration,
 }
 
 /// Returns true if `status` is in the secure TCB floor (accepted without relaxation).
@@ -603,8 +610,10 @@ pub struct VerificationPolicy {
     pub host_data: Option<[u8; 32]>,
     /// Expected custom OID values to verify.
     pub expected_oids: Vec<ExpectedOid>,
-    /// Optional remote quote verification configuration.
-    pub quote_verification: Option<QuoteVerificationConfig>,
+    /// The attestation servers that must confirm the quote (see
+    /// [`QuoteVerification`]). Required: a policy with no base server
+    /// refuses every connection.
+    pub quote_verification: QuoteVerification,
     /// Accept certificates whose Image Profile extension (OID
     /// 1.3.6.1.4.1.65230.1.2) is not "production" (e.g. "dev" images
     /// built with SSH and debug tools). Must stay `false` in
@@ -672,8 +681,10 @@ pub struct CertInfo {
     pub evidence: Option<Evidence>,
     /// Privasys configuration OIDs found in the certificate.
     pub custom_oids: Vec<OidExtension>,
-    /// Result of remote quote verification (populated during verify).
+    /// The first base server's verdict (populated during verify).
     pub quote_verification: Option<QuoteVerificationResult>,
+    /// Every server's verdict, in the order asked.
+    pub quote_verifications: Vec<ServerVerdict>,
 }
 
 impl CertInfo {
@@ -693,6 +704,7 @@ impl CertInfo {
             evidence: None,
             custom_oids: Vec::new(),
             quote_verification: None,
+            quote_verifications: Vec::new(),
         }
     }
 }
@@ -851,6 +863,7 @@ impl VerifyErrorKind {
 pub struct VerifyError {
     pub kind: VerifyErrorKind,
     pub message: String,
+    status: Option<u16>,
 }
 
 impl VerifyError {
@@ -858,7 +871,14 @@ impl VerifyError {
         Self {
             kind,
             message: message.into(),
+            status: None,
         }
+    }
+
+    /// The HTTP status an attestation server answered with, when that is
+    /// what the error is.
+    pub fn http_status(&self) -> Option<u16> {
+        self.status
     }
 }
 
@@ -914,13 +934,8 @@ pub fn verify_evidence_typed(
 ) -> Result<CertInfo, VerifyError> {
     let bad = |m: String| VerifyError::new(VerifyErrorKind::QuoteInvalid, m);
     // A policy that cannot be honoured is refused before anything is looked at.
-    if !policy.allowed_platform_ids.is_empty() && policy.quote_verification.is_none() {
-        return Err(VerifyError::new(
-            VerifyErrorKind::Config,
-            "allowed_platform_ids needs quote_verification: the platform identity is read \
-             from the verified evidence by the attestation server"
-                .to_string(),
-        ));
+    if policy.quote_verification.base.is_empty() && !policy.quote_verification.is_mock() {
+        return Err(quote_verification::no_server());
     }
     let mut info = inspect_der_certificate(der);
     if info.v1_leaf {
@@ -977,15 +992,16 @@ pub fn verify_evidence_typed(
 
     // 5. Attestation server: quote signature, collateral, TCB; GPU verdict;
     //    platform allow-list (platform_allowed).
-    if let Some(ref config) = policy.quote_verification {
-        info.quote_verification = Some(verify_quote(
-            &ev.quote,
-            ev.gpu_evidence.as_deref(),
-            config,
-            &policy.allowed_platform_ids,
-            &ev.tee,
-        )?);
-    }
+    let verdicts = quote_verification::verify_all(
+        &policy.quote_verification,
+        &ev.quote,
+        ev.gpu_evidence.as_deref(),
+        &policy.allowed_platform_ids,
+        &ev.tee,
+        &webpki_roots_store(),
+    )?;
+    info.quote_verification = verdicts.first().map(|v| v.result.clone());
+    info.quote_verifications = verdicts;
 
     Ok(info)
 }
@@ -1167,24 +1183,6 @@ fn build_p256_spki_der(ec_point: &[u8]) -> Vec<u8> {
     spki.push(0x00);
     spki.extend_from_slice(ec_point);
     spki
-}
-
-/// Verify the raw quote against a remote quote verification service.
-fn verify_quote(
-    quote_raw: &[u8],
-    gpu_evidence: Option<&[u8]>,
-    config: &QuoteVerificationConfig,
-    allowed_platforms: &[String],
-    tee: &str,
-) -> Result<QuoteVerificationResult, VerifyError> {
-    verify_quote_with(
-        quote_raw,
-        gpu_evidence,
-        config,
-        allowed_platforms,
-        tee,
-        webpki_roots_store(),
-    )
 }
 
 /// The roots the attestation server's certificate must chain to: the
@@ -1391,7 +1389,7 @@ fn verify_quote_with(
         &config.endpoint,
         config.token.as_deref(),
         &request,
-        std::time::Duration::from_secs(config.timeout_secs),
+        config.timeout,
         roots,
     )?;
 
@@ -1400,9 +1398,9 @@ fn verify_quote_with(
     // configured host alone.
     if !(200..300).contains(&code) {
         let body = String::from_utf8_lossy(&resp_raw).into_owned();
-        return Err(VerifyError::new(
-            VerifyErrorKind::AsRejected,
-            format!(
+        return Err(VerifyError {
+            kind: VerifyErrorKind::AsRejected,
+            message: format!(
                 "quote verification failed: HTTP {} — {}",
                 code,
                 if body.is_empty() {
@@ -1411,7 +1409,8 @@ fn verify_quote_with(
                     body
                 }
             ),
-        ));
+            status: Some(code),
+        });
     }
 
     // A response we cannot interpret is not a verdict — treat as unreachable so
@@ -2720,8 +2719,8 @@ impl RaTlsClient {
 
     /// Verify the server's leaf certificate and the evidence obtained for this
     /// connection against a policy (see [`verify_evidence_typed`]). Call it
-    /// before sending any application data. In [`AttestationMode::None`] only
-    /// the certificate extensions are verified.
+    /// before sending any application data. A connection opened in
+    /// [`AttestationMode::None`] has no evidence and is refused.
     pub fn verify_certificate(&mut self, policy: &VerificationPolicy) -> Result<CertInfo, String> {
         self.verify_certificate_typed(policy).map_err(|e| e.message)
     }
@@ -2739,7 +2738,10 @@ impl RaTlsClient {
             .ok_or_else(|| VerifyError::new(VerifyErrorKind::Connection, "no peer certificate"))?;
         self.last_policy = Some(policy.clone());
         if self.mode == AttestationMode::None {
-            return verify_certificate_extensions(der, policy);
+            return Err(VerifyError::new(
+                VerifyErrorKind::Config,
+                "the connection was opened with AttestationMode::None: there is no evidence to verify, so it is refused",
+            ));
         }
         let ev = self.evidence.as_ref().ok_or_else(|| {
             VerifyError::new(
@@ -3384,7 +3386,7 @@ pub mod dependencies {
             measurement: None,
             host_data: None,
             expected_oids: Vec::new(),
-            quote_verification: None,
+            quote_verification: crate::QuoteVerification::default(),
             allow_debug_images: false,
             allowed_platform_ids: Vec::new(),
         };
@@ -3844,6 +3846,19 @@ mod attestation_server_transport {
 
     /// As `serve`, sending the answer one byte every `pace` when given.
     fn serve_paced(answer: String, pace: Option<std::time::Duration>) -> (u16, Arc<AtomicUsize>) {
+        let (port, hits, _) = serve_full(answer, pace);
+        (port, hits)
+    }
+
+    /// As `serve_paced`, also keeping each request's Authorization header
+    /// ("" when none).
+    #[allow(clippy::type_complexity)]
+    fn serve_full(
+        answer: String,
+        pace: Option<std::time::Duration>,
+    ) -> (u16, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let auths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = auths.clone();
         let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
@@ -3892,6 +3907,17 @@ mod attestation_server_transport {
                     continue;
                 }
                 counted.fetch_add(1, Ordering::SeqCst);
+                let end = find_header_end(&req).unwrap_or(req.len());
+                let head = String::from_utf8_lossy(&req[..end]).to_string();
+                kept.lock().unwrap().push(
+                    head.lines()
+                        .find_map(|l| {
+                            l.split_once(':')
+                                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                                .map(|(_, v)| v.trim().to_string())
+                        })
+                        .unwrap_or_default(),
+                );
                 match pace {
                     None => {
                         let _ = tls.write_all(answer.as_bytes());
@@ -3909,7 +3935,232 @@ mod attestation_server_transport {
                 let _ = tls.flush();
             }
         });
-        (port, hits)
+        (port, hits, auths)
+    }
+
+    // ---- the rules (quote_verification.rs) ----
+
+    fn url(port: u16) -> String {
+        format!("https://127.0.0.1:{port}/verify")
+    }
+
+    fn server(port: u16, token: Option<&str>) -> AttestationServer {
+        AttestationServer {
+            url: url(port),
+            token: token.map(|t| Arc::new(StaticToken(t.into())) as Arc<dyn TokenSource>),
+            timeout_secs: 5,
+        }
+    }
+
+    fn all(qv: &QuoteVerification) -> Result<Vec<ServerVerdict>, VerifyError> {
+        quote_verification::verify_all(qv, b"quote", None, &[], "tdx", &test_roots())
+    }
+
+    #[test]
+    fn no_server_is_refused() {
+        let (port, hits) = serve(OK_ANSWER.to_string());
+        let err = all(&QuoteVerification::default()).unwrap_err();
+        assert!(
+            err.message.contains("no attestation server"),
+            "{}",
+            err.message
+        );
+        let mut extras_only = QuoteVerification::default();
+        extras_only.extra.push(server(port, None));
+        assert!(all(&extras_only).is_err(), "extras without a base verified");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a server was asked");
+    }
+
+    #[test]
+    fn every_server_is_asked_and_must_confirm() {
+        let (a, ha) = serve(OK_ANSWER.to_string());
+        let (b, hb) = serve(OK_ANSWER.to_string());
+        let mut qv = QuoteVerification::new(vec![server(a, None)]);
+        qv.add_extra(server(b, None));
+        assert_eq!(all(&qv).unwrap().len(), 2);
+        assert_eq!(
+            (ha.load(Ordering::SeqCst), hb.load(Ordering::SeqCst)),
+            (1, 1)
+        );
+        for bad in [
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string(),
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_string(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot json".to_string(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\n{\"status\":\"Revoked\"}".to_string(),
+        ] {
+            let (c, _) = serve(bad.clone());
+            let mut qv = QuoteVerification::new(vec![server(a, None)]);
+            qv.add_extra(server(c, None));
+            assert!(all(&qv).is_err(), "one server answering {bad:?} verified");
+        }
+        // Nothing listens on port 1.
+        let mut qv = QuoteVerification::new(vec![server(a, None)]);
+        qv.add_extra(server(1, None));
+        assert!(all(&qv).is_err(), "an unreachable server verified");
+    }
+
+    #[test]
+    fn the_token_goes_only_to_its_server() {
+        let (a, _, auth_a) = serve_full(OK_ANSWER.to_string(), None);
+        let (b, _, auth_b) = serve_full(OK_ANSWER.to_string(), None);
+        let mut qv = QuoteVerification::new(vec![server(a, Some("secret"))]);
+        qv.add_extra(server(b, None));
+        all(&qv).unwrap();
+        assert_eq!(auth_a.lock().unwrap().as_slice(), ["Bearer secret"]);
+        assert_eq!(auth_b.lock().unwrap().as_slice(), [""]);
+        let empty = QuoteVerification::new(vec![server(a, Some(""))]);
+        assert!(all(&empty).is_err(), "an empty token was sent");
+    }
+
+    #[test]
+    fn a_copy_of_a_base_server_is_asked_once_with_its_token() {
+        let (a, hits, auths) = serve_full(OK_ANSWER.to_string(), None);
+        let mut qv = QuoteVerification::new(vec![server(a, Some("t"))]);
+        qv.add_extra(AttestationServer::new(format!(
+            "https://127.0.0.1:{a}/verify/"
+        )));
+        assert!(qv.extra.is_empty(), "a copy of a base server was added");
+        qv.extra.push(AttestationServer::new(format!(
+            "https://127.0.0.1:{a}/verify/"
+        )));
+        all(&qv).unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(auths.lock().unwrap().as_slice(), ["Bearer t"]);
+    }
+
+    #[derive(Debug)]
+    struct Renewing {
+        n: AtomicUsize,
+        invalidated: AtomicUsize,
+    }
+
+    impl TokenSource for Renewing {
+        fn token(&self) -> Result<String, String> {
+            Ok(format!("tok{}", self.n.fetch_add(1, Ordering::SeqCst) + 1))
+        }
+        fn invalidate(&self) {
+            self.invalidated.fetch_add(1, Ordering::SeqCst);
+        }
+        fn renewable(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_401_with_a_renewable_token_asks_once_more_then_refuses() {
+        let (a, hits, auths) = serve_full(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into(),
+            None,
+        );
+        let tok = Arc::new(Renewing {
+            n: AtomicUsize::new(0),
+            invalidated: AtomicUsize::new(0),
+        });
+        let qv = QuoteVerification::new(vec![AttestationServer {
+            url: url(a),
+            token: Some(tok.clone()),
+            timeout_secs: 5,
+        }]);
+        assert!(all(&qv).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            auths.lock().unwrap().as_slice(),
+            ["Bearer tok1", "Bearer tok2"]
+        );
+        assert_eq!(tok.invalidated.load(Ordering::SeqCst), 1);
+        // A static token is never retried.
+        let (b, hb) = serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into());
+        assert!(all(&QuoteVerification::new(vec![server(b, Some("s"))])).is_err());
+        assert_eq!(hb.load(Ordering::SeqCst), 1);
+    }
+
+    #[derive(Debug)]
+    struct Hanging;
+
+    impl TokenSource for Hanging {
+        fn token(&self) -> Result<String, String> {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            Ok("late".into())
+        }
+    }
+
+    #[test]
+    fn a_hanging_token_is_cut_off_at_the_deadline() {
+        let (a, hits) = serve(OK_ANSWER.to_string());
+        let qv = QuoteVerification::new(vec![AttestationServer {
+            url: url(a),
+            token: Some(Arc::new(Hanging)),
+            timeout_secs: 1,
+        }]);
+        let start = std::time::Instant::now();
+        assert!(all(&qv).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn servers_must_agree_on_the_platform() {
+        let answer = |id: &str| {
+            let body =
+                format!("{{\"status\":\"OK\",\"platform\":{{\"platformInstanceId\":\"{id}\"}}}}");
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (a, _) = serve(answer(&"a".repeat(32)));
+        let (b, _) = serve(answer(&"b".repeat(32)));
+        let mut qv = QuoteVerification::new(vec![server(a, None)]);
+        qv.add_extra(server(b, None));
+        assert!(
+            all(&qv).is_err(),
+            "servers reporting different platforms verified"
+        );
+    }
+
+    #[test]
+    fn server_urls_are_checked_and_normalised() {
+        for bad in [
+            "http://as.privasys.org/verify",
+            "ftp://x/v",
+            "https://u@as.privasys.org/verify",
+            "https://as.privasys.org/verify#x",
+            "as.privasys.org",
+        ] {
+            assert!(
+                quote_verification::normalise(bad).is_err(),
+                "{bad} accepted"
+            );
+        }
+        assert_eq!(
+            quote_verification::normalise("https://AS.Privasys.org:443/verify/").unwrap(),
+            "https://as.privasys.org/verify"
+        );
+    }
+
+    #[test]
+    fn the_deployment_base() {
+        for v in ["", " , ", ","] {
+            let b = quote_verification::deployment_base_for_test(
+                v,
+                Some(Arc::new(StaticToken("t".into()))),
+            )
+            .unwrap();
+            assert_eq!(b.len(), 1);
+            assert_eq!(b[0].url, PRIVASYS_ATTESTATION_SERVER);
+            assert!(b[0].token.is_some());
+        }
+        let b = quote_verification::deployment_base_for_test(
+            "https://as.example.org/verify, https://as2.example.org/verify",
+            Some(Arc::new(StaticToken("t".into()))),
+        )
+        .unwrap();
+        assert_eq!(b.len(), 2);
+        assert!(b[0].token.is_none());
+        assert!(
+            quote_verification::deployment_base_for_test("http://as.example.org/verify", None)
+                .is_err()
+        );
     }
 
     fn config(port: u16) -> QuoteVerificationConfig {
@@ -3919,7 +4170,7 @@ mod attestation_server_transport {
             accepted_statuses: Vec::new(),
             enforce_tcb_status: false,
             acceptable_tcb_statuses: Vec::new(),
-            timeout_secs: 5,
+            timeout: std::time::Duration::from_secs(5),
         }
     }
 

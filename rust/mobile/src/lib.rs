@@ -26,10 +26,11 @@ mod keys;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::sync::Arc;
 
 use ratls_client::{
-    AttestationMode, CertInfo, QuoteVerificationConfig, QuoteVerificationStatus, TeeType,
-    VerificationPolicy,
+    privasys_servers, AttestationMode, AttestationServer, CertInfo, QuoteVerification,
+    QuoteVerificationStatus, StaticToken, TeeType, TokenSource, VerificationPolicy,
 };
 
 // ---------------------------------------------------------------------------
@@ -404,16 +405,21 @@ pub unsafe extern "C" fn ratls_inspect(
 ///   "tee": "sgx",
 ///   "mrenclave": "abcd1234...",
 ///   "attestation": "challenge",
-///   "attestation_server": "https://as.privasys.org/verify",
-///   "attestation_server_token": "optional-bearer-token"
+///   "attestation_server_token": "device-attestation-token"
 /// }
 /// ```
 ///
+/// Privasys's attestation server is built in and always verifies the quote,
+/// with `attestation_server_token`; without that token nothing is sent and
+/// the error kind is `device_unattested`. An `attestation_server` the caller
+/// names is ADDED (it must confirm the quote too, and gets no token), unless
+/// it is another spelling of Privasys's. Every server must confirm.
+///
 /// `attestation` is `"challenge"` (default: evidence bound to this
-/// connection's TLS exporter and a fresh context), `"deterministic"` (the
-/// runtime's cached quote) or `"none"` (certificate extensions only). The
-/// legacy key `report_data_mode` is accepted with the same values
-/// (`"skip"` maps to `"none"`); a `nonce` is ignored.
+/// connection's TLS exporter and a fresh context) or `"deterministic"` (the
+/// runtime's cached quote). `"none"` (legacy `report_data_mode` `"skip"`)
+/// has no evidence and is refused here: it is only for plain TLS to a host
+/// that is not an enclave, with trust `"public"`. A `nonce` is ignored.
 #[no_mangle]
 pub unsafe extern "C" fn ratls_verify(
     host: *const c_char,
@@ -448,6 +454,9 @@ pub unsafe extern "C" fn ratls_verify(
         Ok(t) => t,
         Err(e) => return json_error_kind(&e, "config"),
     };
+    if let Err((e, kind)) = check_verify(&policy, attestation) {
+        return json_error_kind(&e, kind);
+    }
 
     let client = ratls_client::RaTlsClient::connect_with(
         &host_str,
@@ -603,6 +612,9 @@ unsafe fn request_inner(
                     Ok(t) => t,
                     Err(e) => return Err(json_error_kind(&e, "config")),
                 };
+                if let Err(e) = check_unattested(attestation, trust) {
+                    return Err(json_error_kind(&e, "config"));
+                }
                 if let Some(id) = o.app_id.as_deref() {
                     if attestation == ratls_client::AttestationMode::None {
                         return Err(json_error_kind(
@@ -932,6 +944,66 @@ fn check_app_id(oids: &[ratls_client::OidExtension], want: &[u8; 16]) -> Result<
     }
 }
 
+/// A verification needs an attested connection and the device's token for
+/// Privasys's attestation server: without one nothing is sent.
+fn check_verify(
+    policy: &VerificationPolicy,
+    attestation: AttestationMode,
+) -> Result<(), (String, &'static str)> {
+    if attestation == AttestationMode::None {
+        return Err((
+            "a connection with attestation \"none\" has no evidence and is never verified".into(),
+            "config",
+        ));
+    }
+    if policy
+        .quote_verification
+        .base
+        .iter()
+        .any(|s| s.token.is_none())
+    {
+        return Err((
+            "no device attestation token for the Privasys attestation server: nothing was sent"
+                .into(),
+            "device_unattested",
+        ));
+    }
+    Ok(())
+}
+
+/// Attestation "none" is plain TLS to a host that is not an enclave, so it
+/// goes only with the public PKI: never with the fleet anchors, where it
+/// would reach an enclave without checking it.
+fn check_unattested(
+    attestation: AttestationMode,
+    trust: ratls_client::TrustSelection,
+) -> Result<(), String> {
+    if attestation == AttestationMode::None && trust != ratls_client::TrustSelection::Public {
+        return Err("attestation \"none\" is only for plain TLS with trust \"public\"".into());
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` have the same scheme, host and port.
+fn same_origin(a: &str, b: &str) -> bool {
+    fn origin(u: &str) -> Option<String> {
+        let u = u.trim();
+        let (scheme, rest) = u.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        let scheme = scheme.to_ascii_lowercase();
+        let default = if scheme == "https" { ":443" } else { ":80" };
+        let authority = authority
+            .strip_suffix(default)
+            .unwrap_or(&authority)
+            .to_string();
+        Some(format!("{scheme}://{authority}"))
+    }
+    matches!((origin(a), origin(b)), (Some(x), Some(y)) if x == y)
+}
+
 /// Parses the optional `trust` key of a policy or options JSON object.
 fn parse_trust(json: &str) -> Result<ratls_client::TrustSelection, String> {
     #[derive(serde::Deserialize)]
@@ -974,19 +1046,23 @@ fn parse_policy_json(json: &str) -> Result<(VerificationPolicy, AttestationMode)
         other => return Err(format!("unknown attestation mode: {other}")),
     };
 
-    let quote_verification = p
-        .attestation_server
-        .map(|endpoint| QuoteVerificationConfig {
-            endpoint,
-            token: p.attestation_server_token,
-            accepted_statuses: vec![
-                QuoteVerificationStatus::Ok,
-                QuoteVerificationStatus::SwHardeningNeeded,
-            ],
-            enforce_tcb_status: false,
-            acceptable_tcb_statuses: Vec::new(),
-            timeout_secs: 10,
-        });
+    // Privasys's attestation server always verifies, with the device's token;
+    // a server the caller names is only added (without the token), unless it
+    // is another spelling of Privasys's.
+    let token = p
+        .attestation_server_token
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| Arc::new(StaticToken(t)) as Arc<dyn TokenSource>);
+    let mut quote_verification = QuoteVerification::new(privasys_servers(token));
+    quote_verification.accepted_statuses = vec![
+        QuoteVerificationStatus::Ok,
+        QuoteVerificationStatus::SwHardeningNeeded,
+    ];
+    if let Some(url) = p.attestation_server.filter(|u| !u.trim().is_empty()) {
+        if !same_origin(&url, ratls_client::PRIVASYS_ATTESTATION_SERVER) {
+            quote_verification.add_extra(AttestationServer::new(url));
+        }
+    }
 
     Ok((
         VerificationPolicy {
@@ -1154,7 +1230,7 @@ mod app_id_tests {
         assert!(refused(c"{\"app_id\":\"nonsense\"}").contains("not a UUID"));
         assert!(refused(c"{\"app_id\":\"\"}").contains("not a UUID"));
         let none =
-            refused(c"{\"attestation\":\"none\",\"app_id\":\"11111111222243338444555555555555\"}");
+            refused(c"{\"attestation\":\"none\",\"trust\":\"public\",\"app_id\":\"11111111222243338444555555555555\"}");
         assert!(none.contains("needs an attested connection"), "{none}");
     }
 }
@@ -1188,5 +1264,82 @@ mod error_family_tests {
             v.get("evidence_family").is_none() && v.get("kind").is_none(),
             "{v}"
         );
+    }
+}
+
+#[cfg(test)]
+mod attestation_server_rules {
+    use super::*;
+
+    fn policy(extra: &str) -> (VerificationPolicy, AttestationMode) {
+        parse_policy_json(&format!("{{\"tee\":\"tdx\"{extra}}}")).unwrap()
+    }
+
+    // Privasys's server always verifies with the device's token; a named
+    // server is only added, tokenless, unless it is Privasys's own.
+    #[test]
+    fn privasys_always_verifies_and_others_are_added() {
+        let (p, _) = policy(r#","attestation_server_token":"dev-tok""#);
+        let qv = &p.quote_verification;
+        assert_eq!(qv.base.len(), 1);
+        assert_eq!(qv.base[0].url, ratls_client::PRIVASYS_ATTESTATION_SERVER);
+        assert!(qv.base[0].token.is_some() && qv.extra.is_empty());
+        for same in [
+            "https://as.privasys.org",
+            "https://AS.privasys.org:443/verify/",
+            "https://as.privasys.org/verify",
+        ] {
+            let (p, _) = policy(&format!(
+                r#","attestation_server":"{same}","attestation_server_token":"t""#
+            ));
+            assert!(p.quote_verification.extra.is_empty(), "{same} was added");
+        }
+        let (p, _) = policy(
+            r#","attestation_server":"https://as.example.org/verify","attestation_server_token":"t""#,
+        );
+        assert_eq!(
+            p.quote_verification.base[0].url,
+            ratls_client::PRIVASYS_ATTESTATION_SERVER
+        );
+        assert_eq!(p.quote_verification.extra.len(), 1);
+        assert!(p.quote_verification.extra[0].token.is_none());
+    }
+
+    #[test]
+    fn no_device_token_refuses_before_anything_is_sent() {
+        for extra in [
+            "",
+            r#","attestation_server_token":"""#,
+            r#","attestation_server":"https://as.privasys.org/verify""#,
+        ] {
+            let (p, mode) = policy(extra);
+            let err = check_verify(&p, mode).unwrap_err();
+            assert_eq!(err.1, "device_unattested", "{extra}");
+        }
+        let (p, mode) = policy(r#","attestation_server_token":"t""#);
+        assert!(check_verify(&p, mode).is_ok());
+    }
+
+    // A "none" connection is never verified, so it is never reported or
+    // cached as attested.
+    #[test]
+    fn a_none_connection_is_never_verified() {
+        let (p, mode) = policy(r#","attestation":"none","attestation_server_token":"t""#);
+        assert_eq!(mode, AttestationMode::None);
+        assert_eq!(check_verify(&p, mode).unwrap_err().1, "config");
+        let (p, mode) = policy(r#","report_data_mode":"skip","attestation_server_token":"t""#);
+        assert_eq!(check_verify(&p, mode).unwrap_err().1, "config");
+    }
+
+    // "none" is plain TLS for a host that is not an enclave: only with the
+    // public PKI.
+    #[test]
+    fn none_goes_only_with_public_trust() {
+        use ratls_client::TrustSelection::*;
+        assert!(check_unattested(AttestationMode::None, Public).is_ok());
+        assert!(check_unattested(AttestationMode::None, Fleet).is_err());
+        assert!(check_unattested(AttestationMode::None, Auto).is_err());
+        assert!(check_unattested(AttestationMode::Challenge, Fleet).is_ok());
+        assert!(check_unattested(AttestationMode::Challenge, Auto).is_ok());
     }
 }

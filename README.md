@@ -56,7 +56,7 @@ The chain check follows the mode. An attested connection must chain to the Priva
 
 ### Attestation servers
 
-Only an attestation server verifies a quote: it checks the signature, the collateral and the TCB. The measurement and `report_data` checks this library makes first are necessary, but they never stand in for it. The rules, from v1.0.0 of the Go SDK (the other languages follow, and until then keep their pre-1.0 behaviour):
+Only an attestation server verifies a quote: it checks the signature, the collateral and the TCB. The measurement and `report_data` checks this library makes first are necessary, but they never stand in for it. The rules, in the Go SDK (from v1.0.0) and the Rust library and its mobile FFI (Python, TypeScript and .NET follow, and until then keep their pre-1.0 behaviour):
 
 - **Every listed server is asked**, with no stop after the first and no sampling, and **every one must confirm** the quote. A server that cannot be reached, times out, answers an error, a redirect or a non-success status, or answers something that does not parse refuses the connection. Servers that report the platform must agree on it.
 - **There is always a server.** A policy with no base server is refused before anything is sent, and so is a connection opened in **None** mode. The only way to skip the servers is `MockQuoteVerification()`, which exists only in a build with the `ratls_mock` tag.
@@ -65,6 +65,8 @@ Only an attestation server verifies a quote: it checks the signature, the collat
 - Servers are reached over https (http only on a loopback address), with a deadline (10 s by default), never through a redirect, and never with TLS certificate checks turned off.
 
 What this cannot do: an app's own code can still build its own `QuoteVerification`, and that choice is in its measured code for anyone to audit. Privasys components use `DeploymentBase`, or on the platform `ratls.PlatformVerification(ctx)`: it reads `PRIVASYS_CONTROL_PLANE_URL` (set by the runtime), proves the workload's identity to the control plane (`GET /api/v1/attestation/token`, the app-identity headers), and caches and renews the bearer, which goes to Privasys's servers only. The control plane's `attestation_server` is only ever added, never put in place of a base server. Off the platform it refuses.
+
+Rust: `VerificationPolicy::quote_verification` is a `QuoteVerification` (`base`, `extra`, `add_extra`, `privasys_servers`, `deployment_base`, `StaticToken` or your own `TokenSource`); `QuoteVerificationConfig` is no longer public, and a `ratls_mock` feature alone has `mock_quote_verification()`. The mobile FFI's `ratls_verify` always verifies with Privasys's server and the device token (`device_unattested` without it), adds a named `attestation_server`, and refuses attestation "none", which is only for plain TLS with trust "public".
 
 Migration from 0.x (Go): `QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: u, Token: t}` becomes `QuoteVerification: ratls.QuoteVerification{Base: ratls.PrivasysServers(ratls.StaticToken(t))}`, or `Base` from `ratls.DeploymentBase(...)`, plus `AddExtra` for any other server. Code that left `QuoteVerification` unset now refuses every connection until it names its servers. `CertInfo.QuoteVerifications` lists every server's verdict. **Versions before 1.0 skip the attestation server when none is configured.**
 
