@@ -65,7 +65,9 @@ Key source and authenticated state of one workload.
 | OID | Name | Label | Encoding | Mini | Virtual | v1 |
 |---|---|---|---|---|---|---|
 | `6.1` | `WORKLOAD_KEY_SOURCE` | Workload Key Source | UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>" | yes | yes | 3.4 |
-| `6.2` | `WORKLOAD_STATE_ROOT` | Workload State Root | reserved, mirrors 3.2 for per-workload authenticated stores | no | no | new |
+| `6.2` | `WORKLOAD_KEY_EXPORTABLE` | Workload Key Exportable | DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false. | no | no | new |
+| `6.3` | `WORKLOAD_STATE_ROOT` | Workload State Root | reserved, mirrors 3.2 for per-workload authenticated stores | no | no | new |
+| `6.4` | `WORKLOAD_STORAGE` | Workload Storage | UTF-8, comma-separated list of what durable storage the runtime attached (never what the app claims): volume, holder-folders, immutable-root; omitted for a plain volume. Container runtimes before the 6.2 change published this at 6.2. | no | no | new |
 
 ## Arc 7, Trust relationships
 
@@ -76,6 +78,7 @@ Pinned relationships between enclaves.
 | `7.1` | `ATTESTED_DEPENDENCY_SET` | Attested Dependency Set | canonical dependency-set encoding (EncodeDependencySet), written by the runtime | yes | yes | 6.1 |
 | `7.2` | `ALLOWED_CALLERS` | Allowed Callers | reserved, enforced from the management database today | no | no | new |
 | `7.3` | `ATTESTED_APP_POLICY` | Attested App Policy | 8 bytes big-endian sequence, then the SHA-256 of the owner-approved policy document the app is enforcing; written by the runtime | no | yes | new |
+| `7.4` | `DIRECT_DOMAIN_KEYS` | Direct Domain Keys | UTF-8 lines "<hostname> sha256:<hex SHA-256 of the SubjectPublicKeyInfo>", one per direct domain, sorted and newline-joined; written by the runtime | no | yes | new |
 
 ## Prefixes
 

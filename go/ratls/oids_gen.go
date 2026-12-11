@@ -74,8 +74,12 @@ const (
 const (
 	// OidWorkloadKeySource is Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".
 	OidWorkloadKeySource = "1.3.6.1.4.1.65230.6.1"
-	// OidWorkloadStateRoot is Workload State Root (1.3.6.1.4.1.65230.6.2): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.
-	OidWorkloadStateRoot = "1.3.6.1.4.1.65230.6.2"
+	// OidWorkloadKeyExportable is Workload Key Exportable (1.3.6.1.4.1.65230.6.2): DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false..
+	OidWorkloadKeyExportable = "1.3.6.1.4.1.65230.6.2"
+	// OidWorkloadStateRoot is Workload State Root (1.3.6.1.4.1.65230.6.3): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.
+	OidWorkloadStateRoot = "1.3.6.1.4.1.65230.6.3"
+	// OidWorkloadStorage is Workload Storage (1.3.6.1.4.1.65230.6.4): UTF-8, comma-separated list of what durable storage the runtime attached (never what the app claims): volume, holder-folders, immutable-root; omitted for a plain volume. Container runtimes before the 6.2 change published this at 6.2..
+	OidWorkloadStorage = "1.3.6.1.4.1.65230.6.4"
 )
 
 // Arc 7, Trust relationships: Pinned relationships between enclaves.
@@ -86,6 +90,8 @@ const (
 	OidAllowedCallers = "1.3.6.1.4.1.65230.7.2"
 	// OidAttestedAppPolicy is Attested App Policy (1.3.6.1.4.1.65230.7.3): 8 bytes big-endian sequence, then the SHA-256 of the owner-approved policy document the app is enforcing; written by the runtime.
 	OidAttestedAppPolicy = "1.3.6.1.4.1.65230.7.3"
+	// OidDirectDomainKeys is Direct Domain Keys (1.3.6.1.4.1.65230.7.4): UTF-8 lines "<hostname> sha256:<hex SHA-256 of the SubjectPublicKeyInfo>", one per direct domain, sorted and newline-joined; written by the runtime.
+	OidDirectDomainKeys = "1.3.6.1.4.1.65230.7.4"
 )
 
 // Prefixes.
@@ -133,10 +139,13 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadToolsDigest, Name: "WORKLOAD_TOOLS_DIGEST", Label: "Tools Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadPolicyDigest, Name: "WORKLOAD_POLICY_DIGEST", Label: "Policy Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadKeySource, Name: "WORKLOAD_KEY_SOURCE", Label: "Workload Key Source", Category: "workload-keys-state", Reserved: false, AppDefined: false},
+	{OID: OidWorkloadKeyExportable, Name: "WORKLOAD_KEY_EXPORTABLE", Label: "Workload Key Exportable", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadStateRoot, Name: "WORKLOAD_STATE_ROOT", Label: "Workload State Root", Category: "workload-keys-state", Reserved: true, AppDefined: false},
+	{OID: OidWorkloadStorage, Name: "WORKLOAD_STORAGE", Label: "Workload Storage", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidAttestedDependencySet, Name: "ATTESTED_DEPENDENCY_SET", Label: "Attested Dependency Set", Category: "trust", Reserved: false, AppDefined: false},
 	{OID: OidAllowedCallers, Name: "ALLOWED_CALLERS", Label: "Allowed Callers", Category: "trust", Reserved: true, AppDefined: false},
 	{OID: OidAttestedAppPolicy, Name: "ATTESTED_APP_POLICY", Label: "Attested App Policy", Category: "trust", Reserved: false, AppDefined: false},
+	{OID: OidDirectDomainKeys, Name: "DIRECT_DOMAIN_KEYS", Label: "Direct Domain Keys", Category: "trust", Reserved: false, AppDefined: false},
 }
 
 // OidLabel returns a human-readable label for a known OID, or "Unknown".
@@ -187,13 +196,19 @@ func OidLabel(oid string) string {
 	case "1.3.6.1.4.1.65230.6.1":
 		return "Workload Key Source"
 	case "1.3.6.1.4.1.65230.6.2":
+		return "Workload Key Exportable"
+	case "1.3.6.1.4.1.65230.6.3":
 		return "Workload State Root"
+	case "1.3.6.1.4.1.65230.6.4":
+		return "Workload Storage"
 	case "1.3.6.1.4.1.65230.7.1":
 		return "Attested Dependency Set"
 	case "1.3.6.1.4.1.65230.7.2":
 		return "Allowed Callers"
 	case "1.3.6.1.4.1.65230.7.3":
 		return "Attested App Policy"
+	case "1.3.6.1.4.1.65230.7.4":
+		return "Direct Domain Keys"
 	case "1.3.6.1.4.1.65230.8.1":
 		return "Intel SGX DCAP quote"
 	case "1.3.6.1.4.1.65230.8.2":

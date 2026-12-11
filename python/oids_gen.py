@@ -47,14 +47,20 @@ OID_WORKLOAD_TOOLS_DIGEST = "1.3.6.1.4.1.65230.5.4.7"
 OID_WORKLOAD_POLICY_DIGEST = "1.3.6.1.4.1.65230.5.4.9"
 # Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".
 OID_WORKLOAD_KEY_SOURCE = "1.3.6.1.4.1.65230.6.1"
-# Workload State Root (1.3.6.1.4.1.65230.6.2): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.
-OID_WORKLOAD_STATE_ROOT = "1.3.6.1.4.1.65230.6.2"
+# Workload Key Exportable (1.3.6.1.4.1.65230.6.2): DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false..
+OID_WORKLOAD_KEY_EXPORTABLE = "1.3.6.1.4.1.65230.6.2"
+# Workload State Root (1.3.6.1.4.1.65230.6.3): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.
+OID_WORKLOAD_STATE_ROOT = "1.3.6.1.4.1.65230.6.3"
+# Workload Storage (1.3.6.1.4.1.65230.6.4): UTF-8, comma-separated list of what durable storage the runtime attached (never what the app claims): volume, holder-folders, immutable-root; omitted for a plain volume. Container runtimes before the 6.2 change published this at 6.2..
+OID_WORKLOAD_STORAGE = "1.3.6.1.4.1.65230.6.4"
 # Attested Dependency Set (1.3.6.1.4.1.65230.7.1): canonical dependency-set encoding (EncodeDependencySet), written by the runtime.
 OID_ATTESTED_DEPENDENCY_SET = "1.3.6.1.4.1.65230.7.1"
 # Allowed Callers (1.3.6.1.4.1.65230.7.2): reserved, enforced from the management database today. Reserved, never emitted.
 OID_ALLOWED_CALLERS = "1.3.6.1.4.1.65230.7.2"
 # Attested App Policy (1.3.6.1.4.1.65230.7.3): 8 bytes big-endian sequence, then the SHA-256 of the owner-approved policy document the app is enforcing; written by the runtime.
 OID_ATTESTED_APP_POLICY = "1.3.6.1.4.1.65230.7.3"
+# Direct Domain Keys (1.3.6.1.4.1.65230.7.4): UTF-8 lines "<hostname> sha256:<hex SHA-256 of the SubjectPublicKeyInfo>", one per direct domain, sorted and newline-joined; written by the runtime.
+OID_DIRECT_DOMAIN_KEYS = "1.3.6.1.4.1.65230.7.4"
 
 # The whole Privasys private-enterprise arc, with a trailing dot. Membership in CertInfo.CustomOids is by arc, not by allowlist.
 OID_PRIVASYS_ARC_PREFIX = "1.3.6.1.4.1.65230."
@@ -93,10 +99,13 @@ ALL_OIDS = [
     {"oid": OID_WORKLOAD_TOOLS_DIGEST, "name": "WORKLOAD_TOOLS_DIGEST", "label": "Tools Digest", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_WORKLOAD_POLICY_DIGEST, "name": "WORKLOAD_POLICY_DIGEST", "label": "Policy Digest", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_WORKLOAD_KEY_SOURCE, "name": "WORKLOAD_KEY_SOURCE", "label": "Workload Key Source", "category": "workload-keys-state", "reserved": False, "app_defined": False},
+    {"oid": OID_WORKLOAD_KEY_EXPORTABLE, "name": "WORKLOAD_KEY_EXPORTABLE", "label": "Workload Key Exportable", "category": "workload-keys-state", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_STATE_ROOT, "name": "WORKLOAD_STATE_ROOT", "label": "Workload State Root", "category": "workload-keys-state", "reserved": True, "app_defined": False},
+    {"oid": OID_WORKLOAD_STORAGE, "name": "WORKLOAD_STORAGE", "label": "Workload Storage", "category": "workload-keys-state", "reserved": False, "app_defined": False},
     {"oid": OID_ATTESTED_DEPENDENCY_SET, "name": "ATTESTED_DEPENDENCY_SET", "label": "Attested Dependency Set", "category": "trust", "reserved": False, "app_defined": False},
     {"oid": OID_ALLOWED_CALLERS, "name": "ALLOWED_CALLERS", "label": "Allowed Callers", "category": "trust", "reserved": True, "app_defined": False},
     {"oid": OID_ATTESTED_APP_POLICY, "name": "ATTESTED_APP_POLICY", "label": "Attested App Policy", "category": "trust", "reserved": False, "app_defined": False},
+    {"oid": OID_DIRECT_DOMAIN_KEYS, "name": "DIRECT_DOMAIN_KEYS", "label": "Direct Domain Keys", "category": "trust", "reserved": False, "app_defined": False},
 ]
 
 OID_LABELS = {
@@ -122,10 +131,13 @@ OID_LABELS = {
     "1.3.6.1.4.1.65230.5.4.7": "Tools Digest",
     "1.3.6.1.4.1.65230.5.4.9": "Policy Digest",
     "1.3.6.1.4.1.65230.6.1": "Workload Key Source",
-    "1.3.6.1.4.1.65230.6.2": "Workload State Root",
+    "1.3.6.1.4.1.65230.6.2": "Workload Key Exportable",
+    "1.3.6.1.4.1.65230.6.3": "Workload State Root",
+    "1.3.6.1.4.1.65230.6.4": "Workload Storage",
     "1.3.6.1.4.1.65230.7.1": "Attested Dependency Set",
     "1.3.6.1.4.1.65230.7.2": "Allowed Callers",
     "1.3.6.1.4.1.65230.7.3": "Attested App Policy",
+    "1.3.6.1.4.1.65230.7.4": "Direct Domain Keys",
     "1.3.6.1.4.1.65230.8.1": "Intel SGX DCAP quote",
     "1.3.6.1.4.1.65230.8.2": "Intel TDX DCAP quote",
     "1.3.6.1.4.1.65230.8.3": "AMD SEV-SNP report",

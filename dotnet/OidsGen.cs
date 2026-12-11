@@ -54,14 +54,20 @@ namespace Privasys.RaTls
         public const string WorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9";
         /// <summary>Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".</summary>
         public const string WorkloadKeySource = "1.3.6.1.4.1.65230.6.1";
-        /// <summary>Workload State Root (1.3.6.1.4.1.65230.6.2): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.</summary>
-        public const string WorkloadStateRoot = "1.3.6.1.4.1.65230.6.2";
+        /// <summary>Workload Key Exportable (1.3.6.1.4.1.65230.6.2): DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false..</summary>
+        public const string WorkloadKeyExportable = "1.3.6.1.4.1.65230.6.2";
+        /// <summary>Workload State Root (1.3.6.1.4.1.65230.6.3): reserved, mirrors 3.2 for per-workload authenticated stores. Reserved, never emitted.</summary>
+        public const string WorkloadStateRoot = "1.3.6.1.4.1.65230.6.3";
+        /// <summary>Workload Storage (1.3.6.1.4.1.65230.6.4): UTF-8, comma-separated list of what durable storage the runtime attached (never what the app claims): volume, holder-folders, immutable-root; omitted for a plain volume. Container runtimes before the 6.2 change published this at 6.2..</summary>
+        public const string WorkloadStorage = "1.3.6.1.4.1.65230.6.4";
         /// <summary>Attested Dependency Set (1.3.6.1.4.1.65230.7.1): canonical dependency-set encoding (EncodeDependencySet), written by the runtime.</summary>
         public const string AttestedDependencySet = "1.3.6.1.4.1.65230.7.1";
         /// <summary>Allowed Callers (1.3.6.1.4.1.65230.7.2): reserved, enforced from the management database today. Reserved, never emitted.</summary>
         public const string AllowedCallers = "1.3.6.1.4.1.65230.7.2";
         /// <summary>Attested App Policy (1.3.6.1.4.1.65230.7.3): 8 bytes big-endian sequence, then the SHA-256 of the owner-approved policy document the app is enforcing; written by the runtime.</summary>
         public const string AttestedAppPolicy = "1.3.6.1.4.1.65230.7.3";
+        /// <summary>Direct Domain Keys (1.3.6.1.4.1.65230.7.4): UTF-8 lines "<hostname> sha256:<hex SHA-256 of the SubjectPublicKeyInfo>", one per direct domain, sorted and newline-joined; written by the runtime.</summary>
+        public const string DirectDomainKeys = "1.3.6.1.4.1.65230.7.4";
 
         /// <summary>The whole Privasys private-enterprise arc, with a trailing dot. Membership in CertInfo.CustomOids is by arc, not by allowlist.</summary>
         public const string PrivasysArcPrefix = "1.3.6.1.4.1.65230.";
@@ -103,10 +109,13 @@ namespace Privasys.RaTls
             ["1.3.6.1.4.1.65230.5.4.7"] = "Tools Digest",
             ["1.3.6.1.4.1.65230.5.4.9"] = "Policy Digest",
             ["1.3.6.1.4.1.65230.6.1"] = "Workload Key Source",
-            ["1.3.6.1.4.1.65230.6.2"] = "Workload State Root",
+            ["1.3.6.1.4.1.65230.6.2"] = "Workload Key Exportable",
+            ["1.3.6.1.4.1.65230.6.3"] = "Workload State Root",
+            ["1.3.6.1.4.1.65230.6.4"] = "Workload Storage",
             ["1.3.6.1.4.1.65230.7.1"] = "Attested Dependency Set",
             ["1.3.6.1.4.1.65230.7.2"] = "Allowed Callers",
             ["1.3.6.1.4.1.65230.7.3"] = "Attested App Policy",
+            ["1.3.6.1.4.1.65230.7.4"] = "Direct Domain Keys",
             ["1.3.6.1.4.1.65230.8.1"] = "Intel SGX DCAP quote",
             ["1.3.6.1.4.1.65230.8.2"] = "Intel TDX DCAP quote",
             ["1.3.6.1.4.1.65230.8.3"] = "AMD SEV-SNP report",
