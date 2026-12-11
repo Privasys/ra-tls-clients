@@ -51,6 +51,14 @@ pub const OID_WORKLOAD_CONFIG_MERKLE_ROOT: &str = "1.3.6.1.4.1.65230.5.1";
 pub const OID_WORKLOAD_CONFIGURATION_HASH: &str = "1.3.6.1.4.1.65230.5.2";
 /// Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
 pub const OID_WORKLOAD_RESERVED_5_3: &str = "1.3.6.1.4.1.65230.5.3";
+/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+pub const OID_WORKLOAD_APP_SLOT_1: &str = "1.3.6.1.4.1.65230.5.4.1";
+/// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+pub const OID_WORKLOAD_APP_SLOT_2: &str = "1.3.6.1.4.1.65230.5.4.2";
+/// Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.
+pub const OID_WORKLOAD_STATEMENT_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.3";
+/// Post-Quantum Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.4): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 1,952-byte ML-DSA-65 public key of the app's statement-signing key.
+pub const OID_WORKLOAD_STATEMENT_PQ_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.4";
 /// Model Digest (1.3.6.1.4.1.65230.5.4.5): app-defined (SDK set-attestation-extension), 32 bytes.
 pub const OID_WORKLOAD_MODEL_DIGEST: &str = "1.3.6.1.4.1.65230.5.4.5";
 /// Tools Digest (1.3.6.1.4.1.65230.5.4.7): app-defined (SDK set-attestation-extension), 32 bytes.
@@ -127,6 +135,10 @@ pub const ALL_OIDS: &[OidEntry] = &[
     OidEntry { oid: OID_WORKLOAD_CONFIG_MERKLE_ROOT, name: "WORKLOAD_CONFIG_MERKLE_ROOT", label: "Workload Config Merkle Root", category: "workload-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_CONFIGURATION_HASH, name: "WORKLOAD_CONFIGURATION_HASH", label: "Workload Configuration Hash", category: "workload-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_RESERVED_5_3, name: "WORKLOAD_RESERVED_5_3", label: "Reserved", category: "workload-configuration", reserved: true, app_defined: false },
+    OidEntry { oid: OID_WORKLOAD_APP_SLOT_1, name: "WORKLOAD_APP_SLOT_1", label: "App-defined, meaning per app", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_APP_SLOT_2, name: "WORKLOAD_APP_SLOT_2", label: "App-defined, meaning per app", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_STATEMENT_KEY_HASH, name: "WORKLOAD_STATEMENT_KEY_HASH", label: "Statement Signing Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_STATEMENT_PQ_KEY_HASH, name: "WORKLOAD_STATEMENT_PQ_KEY_HASH", label: "Post-Quantum Statement Signing Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_MODEL_DIGEST, name: "WORKLOAD_MODEL_DIGEST", label: "Model Digest", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_TOOLS_DIGEST, name: "WORKLOAD_TOOLS_DIGEST", label: "Tools Digest", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_POLICY_DIGEST, name: "WORKLOAD_POLICY_DIGEST", label: "Policy Digest", category: "workload-configuration", reserved: false, app_defined: true },
@@ -162,6 +174,10 @@ pub fn oid_label(oid: &str) -> String {
         "1.3.6.1.4.1.65230.5.1" => "Workload Config Merkle Root".to_string(),
         "1.3.6.1.4.1.65230.5.2" => "Workload Configuration Hash".to_string(),
         "1.3.6.1.4.1.65230.5.3" => "Reserved".to_string(),
+        "1.3.6.1.4.1.65230.5.4.1" => "App-defined, meaning per app".to_string(),
+        "1.3.6.1.4.1.65230.5.4.2" => "App-defined, meaning per app".to_string(),
+        "1.3.6.1.4.1.65230.5.4.3" => "Statement Signing Key Hash".to_string(),
+        "1.3.6.1.4.1.65230.5.4.4" => "Post-Quantum Statement Signing Key Hash".to_string(),
         "1.3.6.1.4.1.65230.5.4.5" => "Model Digest".to_string(),
         "1.3.6.1.4.1.65230.5.4.7" => "Tools Digest".to_string(),
         "1.3.6.1.4.1.65230.5.4.9" => "Policy Digest".to_string(),

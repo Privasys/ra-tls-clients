@@ -64,6 +64,14 @@ const (
 	OidWorkloadConfigurationHash = "1.3.6.1.4.1.65230.5.2"
 	// OidWorkloadReserved53 is Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
 	OidWorkloadReserved53 = "1.3.6.1.4.1.65230.5.3"
+	// OidWorkloadAppSlot1 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+	OidWorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1"
+	// OidWorkloadAppSlot2 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader must know which app it reads.
+	OidWorkloadAppSlot2 = "1.3.6.1.4.1.65230.5.4.2"
+	// OidWorkloadStatementKeyHash is Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.
+	OidWorkloadStatementKeyHash = "1.3.6.1.4.1.65230.5.4.3"
+	// OidWorkloadStatementPqKeyHash is Post-Quantum Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.4): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 1,952-byte ML-DSA-65 public key of the app's statement-signing key.
+	OidWorkloadStatementPqKeyHash = "1.3.6.1.4.1.65230.5.4.4"
 	// OidWorkloadModelDigest is Model Digest (1.3.6.1.4.1.65230.5.4.5): app-defined (SDK set-attestation-extension), 32 bytes.
 	OidWorkloadModelDigest = "1.3.6.1.4.1.65230.5.4.5"
 	// OidWorkloadToolsDigest is Tools Digest (1.3.6.1.4.1.65230.5.4.7): app-defined (SDK set-attestation-extension), 32 bytes.
@@ -138,6 +146,10 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadConfigMerkleRoot, Name: "WORKLOAD_CONFIG_MERKLE_ROOT", Label: "Workload Config Merkle Root", Category: "workload-configuration", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadConfigurationHash, Name: "WORKLOAD_CONFIGURATION_HASH", Label: "Workload Configuration Hash", Category: "workload-configuration", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadReserved53, Name: "WORKLOAD_RESERVED_5_3", Label: "Reserved", Category: "workload-configuration", Reserved: true, AppDefined: false},
+	{OID: OidWorkloadAppSlot1, Name: "WORKLOAD_APP_SLOT_1", Label: "App-defined, meaning per app", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadAppSlot2, Name: "WORKLOAD_APP_SLOT_2", Label: "App-defined, meaning per app", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadStatementKeyHash, Name: "WORKLOAD_STATEMENT_KEY_HASH", Label: "Statement Signing Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadStatementPqKeyHash, Name: "WORKLOAD_STATEMENT_PQ_KEY_HASH", Label: "Post-Quantum Statement Signing Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadModelDigest, Name: "WORKLOAD_MODEL_DIGEST", Label: "Model Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadToolsDigest, Name: "WORKLOAD_TOOLS_DIGEST", Label: "Tools Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadPolicyDigest, Name: "WORKLOAD_POLICY_DIGEST", Label: "Policy Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
@@ -192,6 +204,14 @@ func OidLabel(oid string) string {
 		return "Workload Configuration Hash"
 	case "1.3.6.1.4.1.65230.5.3":
 		return "Reserved"
+	case "1.3.6.1.4.1.65230.5.4.1":
+		return "App-defined, meaning per app"
+	case "1.3.6.1.4.1.65230.5.4.2":
+		return "App-defined, meaning per app"
+	case "1.3.6.1.4.1.65230.5.4.3":
+		return "Statement Signing Key Hash"
+	case "1.3.6.1.4.1.65230.5.4.4":
+		return "Post-Quantum Statement Signing Key Hash"
 	case "1.3.6.1.4.1.65230.5.4.5":
 		return "Model Digest"
 	case "1.3.6.1.4.1.65230.5.4.7":
