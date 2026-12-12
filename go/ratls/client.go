@@ -1109,6 +1109,11 @@ type Options struct {
 	// fails with ErrClassicalKeyExchange otherwise. A manager tunnel
 	// (EgressIdentity.Connect) refuses KeyExchangeRequireHybrid, as the
 	// manager does not report the group yet.
+	// It covers this connection only: the library's own calls to the
+	// attestation servers and to the control plane (PlatformVerification) go
+	// through their HTTPClient, or Go's default transport, which prefers the
+	// hybrid group and accepts a classical one. To require it there too, give
+	// those an HTTPClient whose transport requires it.
 	KeyExchange KeyExchange
 }
 
