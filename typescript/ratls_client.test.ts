@@ -1315,7 +1315,9 @@ describe("key exchange", () => {
         caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet,
         keyExchange: KeyExchange.RequireHybrid,
       });
-      await assert.rejects(c.connect(), (e: unknown) => e instanceof ClassicalKeyExchangeError);
+      // The message keeps the cause: the alert the server sent.
+      await assert.rejects(c.connect(), (e: unknown) =>
+        e instanceof ClassicalKeyExchangeError && /handshake failure/i.test(e.message) && !e.message.endsWith(": "));
       await new Promise((r) => setTimeout(r, 100));
       assert.equal(srv.accepts(), 1);
     } finally {

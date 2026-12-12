@@ -258,7 +258,7 @@ export const HYBRID_KEY_EXCHANGE_GROUP = "X25519MLKEM768";
  */
 export class ClassicalKeyExchangeError extends Error {
   constructor(detail: string) {
-    super(`ratls: the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): `);
+    super(`ratls: the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): ${detail}`);
     this.name = "ClassicalKeyExchangeError";
   }
 }
