@@ -16,13 +16,20 @@ permissions:
   contents: read
 
 jobs:
+  # The module's go line (1.22) is the floor; 1.26 is what the platform builds
+  # with, and runs the tests that need a newer Go (the hybrid key-exchange group).
   go:
+    name: go (${{ matrix.go }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.22', '1.26']
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go/go.mod
+          go-version: ${{ matrix.go }}
       - name: Test
         working-directory: go
         run: |
