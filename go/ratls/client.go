@@ -1102,6 +1102,14 @@ type Options struct {
 	// workload-specific certificate with the workload OIDs. It is also the
 	// Host header of the attest request.
 	ServerName string
+
+	// KeyExchange says which TLS key exchange the connection accepts. The
+	// default, KeyExchangePrefer, accepts a classical group;
+	// KeyExchangeRequireHybrid accepts only the hybrid post-quantum group and
+	// fails with ErrClassicalKeyExchange otherwise. A manager tunnel
+	// (EgressIdentity.Connect) refuses KeyExchangeRequireHybrid, as the
+	// manager does not report the group yet.
+	KeyExchange KeyExchange
 }
 
 // Client is a verified RA-TLS v2 connection.
@@ -1199,6 +1207,9 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 	// TLS 1.3 only: the exporter of the challenge mode needs it, and the
 	// Privasys runtimes offer nothing lower.
 	tlsConfig.MinVersion = tls.VersionTLS13
+	if err := opts.KeyExchange.configure(tlsConfig); err != nil {
+		return nil, err
+	}
 
 	// Mutual RA-TLS: dynamic cert callback takes precedence over static cert.
 	// The presented certificate is recorded so client evidence can name it.
@@ -1251,7 +1262,11 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 	dialer := &net.Dialer{Timeout: opts.Timeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	if err != nil {
-		return nil, fmt.Errorf("TLS connect: %w", err)
+		return nil, opts.KeyExchange.dialError(err)
+	}
+	if err := opts.KeyExchange.check(conn.ConnectionState()); err != nil {
+		conn.Close()
+		return nil, err
 	}
 	client.conn = conn
 	client.nc = conn

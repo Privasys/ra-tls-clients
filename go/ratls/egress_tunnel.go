@@ -90,6 +90,12 @@ func (e *EgressIdentity) Connect(host string, port int, opts *Options) (*Client,
 	default:
 		return nil, errors.New("ratls: a manager tunnel is always attested (challenge or deterministic)")
 	}
+	if err := opts.KeyExchange.validate(); err != nil {
+		return nil, err
+	}
+	if opts.KeyExchange == KeyExchangeRequireHybrid {
+		return nil, errors.New("ratls: a manager tunnel cannot require the hybrid key exchange yet: the manager makes the TLS connection and does not report its group")
+	}
 	if len(opts.Context) != 0 && len(opts.Context) != ContextLen {
 		return nil, fmt.Errorf("ratls: Options.Context must be %d bytes", ContextLen)
 	}

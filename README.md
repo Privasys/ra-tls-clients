@@ -200,6 +200,8 @@ Every Privasys runtime and gateway speaks TLS 1.3 and prefers the hybrid post-qu
 
 To check a deployment, read the negotiated group where the SDK reports it, or restrict the client to the hybrid group and confirm that it connects.
 
+**Requiring it.** In Go, `Options.KeyExchange: ratls.KeyExchangeRequireHybrid` offers X25519MLKEM768 alone and checks the negotiated group after the handshake; a server without it fails with `ratls.ErrClassicalKeyExchange`. That error is terminal: never answer it by connecting again with the default (`KeyExchangePrefer`), which is the downgrade the requirement exists to stop. It needs Go 1.25 or later (an older build refuses before dialling), and a manager tunnel (`EgressIdentity.Connect`) refuses it until the manager reports the group. The default stays `KeyExchangePrefer`. The other SDKs follow.
+
 ### Vault clients
 
 The Enclave Vaults clients, in Go and Rust, are in [enclave-vaults-client](https://github.com/Privasys/enclave-vaults-client). They build on this transport.
