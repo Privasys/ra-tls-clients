@@ -30,6 +30,19 @@ public class RaTlsException : InvalidOperationException
 }
 
 /// <summary>
+/// The connection required the hybrid post-quantum key exchange
+/// (<see cref="KeyExchange.RequireHybrid"/>) and did not negotiate it. Terminal: never answered
+/// by connecting again with <see cref="KeyExchange.Prefer"/>.
+/// </summary>
+public sealed class ClassicalKeyExchangeException : RaTlsException
+{
+    public ClassicalKeyExchangeException(string detail)
+        : base("ratls: the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): " + detail) { }
+    public ClassicalKeyExchangeException(string detail, Exception inner)
+        : base("ratls: the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): " + detail, inner) { }
+}
+
+/// <summary>
 /// What the client asks the server for after the handshake. The .NET SDK defaults to
 /// <see cref="Deterministic"/> because SslStream exposes no RFC 8446 exporter; see the
 /// <see cref="RaTlsClient"/> summary.

@@ -90,6 +90,7 @@ public sealed class BouncyCastleTransport : ITlsTransport
     public string TlsVersion => _client?.Version ?? "";
     public string CipherSuite => _client?.Suite ?? "";
     public string KeyExchangeGroup => _client?.Group ?? "";
+    public bool CanRequireHybrid => true;
     public bool SupportsExporter => true;
 
     public void Connect(Stream network, TlsConnectOptions options)
@@ -100,6 +101,10 @@ public sealed class BouncyCastleTransport : ITlsTransport
         try { _protocol.Connect(_client); }
         catch (Exception e) when (e is TlsException or IOException)
         {
+            // With the hybrid group offered alone, a handshake_failure alert means the server
+            // has no group in common.
+            if (options.RequireHybrid && _client.Error is null && e is TlsFatalAlertReceived r && r.AlertDescription == AlertDescription.handshake_failure)
+                throw new ClassicalKeyExchangeException("the server refused a handshake that offered only X25519MLKEM768 (" + e.Message + ")", e);
             throw new RaTlsException(_client.Error ?? "TLS connect: " + e.Message, e);
         }
         if (_client.Error is not null) throw new RaTlsException(_client.Error);
@@ -151,6 +156,7 @@ public sealed class BouncyCastleTransport : ITlsTransport
         // knows X25519MLKEM768 but leaves it out of its default offer.
         protected override IList<int> GetSupportedGroups(IList<int> namedGroupRoles)
         {
+            if (_o.RequireHybrid) return new List<int> { NamedGroup.X25519MLKEM768 };
             var groups = new List<int> { NamedGroup.X25519MLKEM768 };
             foreach (int g in base.GetSupportedGroups(namedGroupRoles))
                 if (g != NamedGroup.X25519MLKEM768) groups.Add(g);
@@ -160,7 +166,9 @@ public sealed class BouncyCastleTransport : ITlsTransport
         // A key share for each of the two groups a Privasys runtime picks from, so neither
         // costs a second round trip (HelloRetryRequest).
         public override IList<int> GetEarlyKeyShareGroups()
-            => new List<int> { NamedGroup.X25519MLKEM768, NamedGroup.x25519 };
+            => _o.RequireHybrid
+                ? new List<int> { NamedGroup.X25519MLKEM768 }
+                : new List<int> { NamedGroup.X25519MLKEM768, NamedGroup.x25519 };
 
         public override TlsAuthentication GetAuthentication() => this;
 

@@ -921,6 +921,24 @@ public static class RaTlsVerifier
 //  Client
 // ---------------------------------------------------------------------------
 
+/// <summary>Which TLS key exchange a connection accepts.</summary>
+public enum KeyExchange
+{
+    /// <summary>
+    /// The default: the transport's own offer (the Bouncy Castle transport puts the hybrid
+    /// post-quantum group X25519MLKEM768 first) and a classical group accepted.
+    /// </summary>
+    Prefer,
+    /// <summary>
+    /// X25519MLKEM768 alone, checked after the handshake; a server without it fails with
+    /// <see cref="ClassicalKeyExchangeException"/>, which is terminal: never answered by
+    /// connecting again with <see cref="Prefer"/>. Needs a transport that can choose and
+    /// report the group (<see cref="ITlsTransport.CanRequireHybrid"/>, the Bouncy Castle
+    /// transport); <see cref="SslStreamTransport"/> refuses before dialling.
+    /// </summary>
+    RequireHybrid,
+}
+
 /// <summary>Which verifier the server chain must satisfy at the handshake.</summary>
 public enum TrustMode
 {
@@ -953,6 +971,8 @@ public sealed class RaTlsClientOptions
     public X509Certificate2Collection? TrustAnchors { get; set; }
     /// <summary>Which verifier the server chain must satisfy: Auto (default), Fleet or Public, see <see cref="TrustMode"/>.</summary>
     public TrustMode Trust { get; set; } = TrustMode.Auto;
+    /// <summary>Which TLS key exchange the connection accepts (default <see cref="KeyExchange.Prefer"/>). It covers this connection only: requests to the attestation servers use their own TLS.</summary>
+    public KeyExchange KeyExchange { get; set; } = KeyExchange.Prefer;
     /// <summary>Connect and read timeout in milliseconds (default 10000).</summary>
     public int TimeoutMs { get; set; } = 10_000;
     /// <summary>TLS SNI value and Host header of the attest request; set it to the workload hostname for per-workload leaves.</summary>
@@ -1091,6 +1111,9 @@ public sealed class RaTlsClient : IDisposable
     /// <summary>The negotiated key-exchange group ("X25519MLKEM768" when hybrid post-quantum), or "" when the transport does not report it.</summary>
     public string KeyExchangeGroup => _transport?.KeyExchangeGroup ?? "";
 
+    /// <summary>The name of the hybrid post-quantum TLS group, as <see cref="KeyExchangeGroup"/> reports it.</summary>
+    public const string HybridKeyExchangeGroup = "X25519MLKEM768";
+
     /// <summary>
     /// Connects, verifies the server chain during the handshake per <see cref="RaTlsClientOptions.Trust"/>
     /// (the fleet anchors for any attested connection) and runs the evidence exchange before
@@ -1106,11 +1129,19 @@ public sealed class RaTlsClient : IDisposable
         _anchors = publicOnly ? null : _options.TrustAnchors
             ?? (_options.CaCertPath is not null ? PrivasysTrustAnchors.FromPemFile(_options.CaCertPath) : PrivasysTrustAnchors.Load());
 
+        var requireHybrid = _options.KeyExchange == KeyExchange.RequireHybrid;
+        if (!Enum.IsDefined(_options.KeyExchange)) throw new RaTlsException($"ratls: unknown KeyExchange {(int)_options.KeyExchange}");
+        _transport = (_options.Transport ?? SslStreamTransport.Create)();
+        if (requireHybrid && !_transport.CanRequireHybrid)
+        {
+            var name = _transport.GetType().Name;
+            Dispose();
+            throw new RaTlsException($"ratls: KeyExchange.RequireHybrid needs a transport that chooses and reports the key-exchange group, such as the Bouncy Castle transport; {name} cannot");
+        }
         _tcp = new TcpClient { SendTimeout = _options.TimeoutMs, ReceiveTimeout = _options.TimeoutMs };
         try
         {
             _tcp.Connect(_host, _port);
-            _transport = (_options.Transport ?? SslStreamTransport.Create)();
             // ALPN: the Privasys marker first (gateway splice path), then http/1.1 so the
             // enclave's TLS server can negotiate a real HTTP version. Never h2: this client
             // speaks HTTP/1.1 over the raw stream. The transport hands the received chain to
@@ -1125,7 +1156,11 @@ public sealed class RaTlsClient : IDisposable
                 ClientCertificate = _options.ClientCertificate,
                 TimeoutMs = _options.TimeoutMs,
                 Validate = ValidateChain,
+                RequireHybrid = requireHybrid,
             });
+            // A second guard after the handshake: the group the transport negotiated.
+            if (requireHybrid && _transport.KeyExchangeGroup != HybridKeyExchangeGroup)
+                throw new ClassicalKeyExchangeException($"negotiated {(_transport.KeyExchangeGroup is { Length: > 0 } g ? g : "no named group")}");
             if (_peerCert is null) throw new RaTlsException(_chainError ?? "RA-TLS: server presented no certificate");
 
             Attest(_options.Attestation, _options.Context);

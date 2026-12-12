@@ -1,7 +1,10 @@
 // Copyright (c) Privasys. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using Org.BouncyCastle.Tls;
 using Privasys.RaTls.BouncyCastle;
 using Xunit;
 using static Privasys.RaTls.Tests.TestSupport;
@@ -356,5 +359,66 @@ public class BouncyCastleTests
             client.Connect();
             Assert.Contains("report_data mismatch", Assert.Throws<RaTlsException>(() => client.VerifyCertificate(TdxPolicy)).Message);
         }
+    }
+
+    // ---- KeyExchange.RequireHybrid ----
+
+    [Fact]
+    public void RequireHybridConnectsToAHybridServer()
+    {
+        using var chain = EnclaveChain();
+        using var server = new BcFakeServer(chain);
+        server.Start();
+        using var client = Client(server, chain, o => o.KeyExchange = KeyExchange.RequireHybrid);
+        Connect(client, server);
+        Assert.Equal(RaTlsClient.HybridKeyExchangeGroup, client.KeyExchangeGroup);
+    }
+
+    // Terminal: one connection, a ClassicalKeyExchangeException that keeps its cause, no second dial.
+    [Fact]
+    public void RequireHybridRefusesAClassicalServerOnce()
+    {
+        using var chain = EnclaveChain();
+        using var server = new BcFakeServer(chain) { Groups = new[] { NamedGroup.x25519 } };
+        server.Start();
+        using var client = Client(server, chain, o => o.KeyExchange = KeyExchange.RequireHybrid);
+        var e = Assert.Throws<ClassicalKeyExchangeException>(() => client.Connect());
+        Assert.Contains("offered only X25519MLKEM768", e.Message);
+        Thread.Sleep(100);
+        Assert.False(server.HasPendingConnection);
+    }
+
+    // SslStream cannot choose or report the group: refused before anything is dialled.
+    [Fact]
+    public void RequireHybridOnSslStreamRefusesBeforeDialling()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new RaTlsClient("127.0.0.1", port, new RaTlsClientOptions { KeyExchange = KeyExchange.RequireHybrid });
+            var e = Assert.Throws<RaTlsException>(() => client.Connect());
+            Assert.Contains("SslStreamTransport", e.Message);
+            Thread.Sleep(100);
+            Assert.False(listener.Pending());
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public void AnUnknownKeyExchangeIsRefusedBeforeDialling()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var client = new RaTlsClient("127.0.0.1", port, new RaTlsClientOptions { KeyExchange = (KeyExchange)7 }.UseBouncyCastle());
+            var e = Assert.Throws<RaTlsException>(() => client.Connect());
+            Assert.Contains("unknown KeyExchange", e.Message);
+            Assert.False(listener.Pending());
+        }
+        finally { listener.Stop(); }
     }
 }

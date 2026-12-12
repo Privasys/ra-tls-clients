@@ -41,6 +41,12 @@ internal sealed class BcFakeServer : IDisposable
     public bool RequireClientEvidence { get; }
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
+    /// <summary>The key-exchange groups the server accepts (default: as a Privasys runtime).</summary>
+    public int[] Groups { get; set; } = { NamedGroup.X25519MLKEM768, NamedGroup.x25519, NamedGroup.secp256r1 };
+
+    /// <summary>True when a second connection is waiting: the server accepts one only.</summary>
+    public bool HasPendingConnection => _listener.Pending();
+
     /// <summary>Overrides the attest handler: receives the parsed request, returns status and body.</summary>
     public Func<JsonElement, (int Status, string Body)>? Handler { get; set; }
 
@@ -70,7 +76,7 @@ internal sealed class BcFakeServer : IDisposable
                 using var tcp = await _listener.AcceptTcpClientAsync();
                 tcp.ReceiveTimeout = 10_000;
                 tcp.SendTimeout = 10_000;
-                _peer = new Peer(_chain, RequireClientEvidence);
+                _peer = new Peer(_chain, RequireClientEvidence) { Groups = Groups };
                 var protocol = new TlsServerProtocol(tcp.GetStream());
                 protocol.Accept(_peer);
                 Serve(protocol.Stream);
@@ -237,7 +243,8 @@ internal sealed class BcFakeServer : IDisposable
         protected override ProtocolVersion[] GetSupportedVersions() => ProtocolVersion.TLSv13.Only();
 
         // As a Privasys runtime: the hybrid post-quantum group when the client offers it, else X25519.
-        public override int[] GetSupportedGroups() => new[] { NamedGroup.X25519MLKEM768, NamedGroup.x25519, NamedGroup.secp256r1 };
+        public int[] Groups = { NamedGroup.X25519MLKEM768, NamedGroup.x25519, NamedGroup.secp256r1 };
+        public override int[] GetSupportedGroups() => Groups;
 
         protected override IList<ProtocolName> GetProtocolNames() => new List<ProtocolName> { ProtocolName.Http_1_1, ProtocolName.AsUtf8Encoding(RaTlsClient.RaTlsAlpnProto) };
 

@@ -59,6 +59,11 @@ public sealed class TlsConnectOptions
     public int TimeoutMs { get; set; } = 10_000;
     /// <summary>The client's validator, called once with the received chain.</summary>
     public ChainValidator Validate { get; set; } = (_, _, _, _) => "no validator";
+    /// <summary>
+    /// Offer the hybrid post-quantum group X25519MLKEM768 alone. Set only on a transport whose
+    /// <see cref="ITlsTransport.CanRequireHybrid"/> is true.
+    /// </summary>
+    public bool RequireHybrid { get; set; }
 }
 
 /// <summary>A TLS 1.3 client transport for <see cref="RaTlsClient"/>. One instance serves one connection.</summary>
@@ -86,6 +91,13 @@ public interface ITlsTransport : IDisposable
     /// report it (<see cref="SslStreamTransport"/>).
     /// </summary>
     string KeyExchangeGroup => "";
+
+    /// <summary>
+    /// True when the transport can offer X25519MLKEM768 alone and report the negotiated group,
+    /// as <see cref="KeyExchange.RequireHybrid"/> needs. False by default
+    /// (<see cref="SslStreamTransport"/>, whose operating-system stack chooses the groups).
+    /// </summary>
+    bool CanRequireHybrid => false;
 
     /// <summary>True when <see cref="ExportKeyingMaterial"/> is available on this transport.</summary>
     bool SupportsExporter { get; }
