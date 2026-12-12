@@ -57,11 +57,12 @@ Configuration of one workload, including the app-defined sub-arc.
 | `5.3` | `WORKLOAD_RESERVED_5_3` | Reserved | reserved | no | no | new |
 | `5.4.1` | `WORKLOAD_APP_SLOT_1` | App-defined, meaning per app | app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1) | no | yes | new |
 | `5.4.2` | `WORKLOAD_APP_SLOT_2` | App-defined, meaning per app | app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1) | no | yes | new |
-| `5.4.3` | `WORKLOAD_STATEMENT_KEY_HASH` | Statement Signing Key Hash | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key | no | yes | new |
+| `5.4.3` | `WORKLOAD_STATEMENT_KEY_HASH` | Statement Signing Key Hash | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key. Noted 2026-12-12, until the platform monitor stops publishing it: on the monitor's app id (e9de5530-41c3-471e-9566-c5c9a6d963bc, and the dev monitor), 5.4.3 is the platform clock key (see 5.4.10); generic readers must not treat it as a statement key | no | yes | new |
 | `5.4.4` | `WORKLOAD_STATEMENT_PQ_KEY_HASH` | Post-Quantum Statement Signing Key Hash | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 1,952-byte ML-DSA-65 public key of the app's statement-signing key | no | yes | new |
 | `5.4.5` | `WORKLOAD_MODEL_DIGEST` | Model Digest | app-defined (SDK set-attestation-extension), 32 bytes | no | yes | 3.5.5 |
 | `5.4.7` | `WORKLOAD_TOOLS_DIGEST` | Tools Digest | app-defined (SDK set-attestation-extension), 32 bytes | no | yes | 3.5.7 |
 | `5.4.9` | `WORKLOAD_POLICY_DIGEST` | Policy Digest | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document | no | yes | new |
+| `5.4.10` | `PLATFORM_CLOCK_KEY_HASH` | Platform Clock Key Hash | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first | no | yes | new |
 
 ## Arc 6, Workload keys and state
 

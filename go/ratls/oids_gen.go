@@ -68,7 +68,7 @@ const (
 	OidWorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1"
 	// OidWorkloadAppSlot2 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 	OidWorkloadAppSlot2 = "1.3.6.1.4.1.65230.5.4.2"
-	// OidWorkloadStatementKeyHash is Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.
+	// OidWorkloadStatementKeyHash is Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key. Noted 2026-12-12, until the platform monitor stops publishing it: on the monitor's app id (e9de5530-41c3-471e-9566-c5c9a6d963bc, and the dev monitor), 5.4.3 is the platform clock key (see 5.4.10); generic readers must not treat it as a statement key.
 	OidWorkloadStatementKeyHash = "1.3.6.1.4.1.65230.5.4.3"
 	// OidWorkloadStatementPqKeyHash is Post-Quantum Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.4): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 1,952-byte ML-DSA-65 public key of the app's statement-signing key.
 	OidWorkloadStatementPqKeyHash = "1.3.6.1.4.1.65230.5.4.4"
@@ -78,6 +78,8 @@ const (
 	OidWorkloadToolsDigest = "1.3.6.1.4.1.65230.5.4.7"
 	// OidWorkloadPolicyDigest is Policy Digest (1.3.6.1.4.1.65230.5.4.9): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document.
 	OidWorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9"
+	// OidPlatformClockKeyHash is Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
+	OidPlatformClockKeyHash = "1.3.6.1.4.1.65230.5.4.10"
 )
 
 // Arc 6, Workload keys and state: Key source and authenticated state of one workload.
@@ -153,6 +155,7 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadModelDigest, Name: "WORKLOAD_MODEL_DIGEST", Label: "Model Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadToolsDigest, Name: "WORKLOAD_TOOLS_DIGEST", Label: "Tools Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadPolicyDigest, Name: "WORKLOAD_POLICY_DIGEST", Label: "Policy Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidPlatformClockKeyHash, Name: "PLATFORM_CLOCK_KEY_HASH", Label: "Platform Clock Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadKeySource, Name: "WORKLOAD_KEY_SOURCE", Label: "Workload Key Source", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadKeyExportable, Name: "WORKLOAD_KEY_EXPORTABLE", Label: "Workload Key Exportable", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadStateRoot, Name: "WORKLOAD_STATE_ROOT", Label: "Workload State Root", Category: "workload-keys-state", Reserved: true, AppDefined: false},
@@ -218,6 +221,8 @@ func OidLabel(oid string) string {
 		return "Tools Digest"
 	case "1.3.6.1.4.1.65230.5.4.9":
 		return "Policy Digest"
+	case "1.3.6.1.4.1.65230.5.4.10":
+		return "Platform Clock Key Hash"
 	case "1.3.6.1.4.1.65230.6.1":
 		return "Workload Key Source"
 	case "1.3.6.1.4.1.65230.6.2":

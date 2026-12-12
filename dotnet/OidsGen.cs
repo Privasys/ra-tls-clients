@@ -52,7 +52,7 @@ namespace Privasys.RaTls
         public const string WorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1";
         /// <summary>App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).</summary>
         public const string WorkloadAppSlot2 = "1.3.6.1.4.1.65230.5.4.2";
-        /// <summary>Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key.</summary>
+        /// <summary>Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.3): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the SubjectPublicKeyInfo (DER) of the app's classical statement-signing key. Noted 2026-12-12, until the platform monitor stops publishing it: on the monitor's app id (e9de5530-41c3-471e-9566-c5c9a6d963bc, and the dev monitor), 5.4.3 is the platform clock key (see 5.4.10); generic readers must not treat it as a statement key.</summary>
         public const string WorkloadStatementKeyHash = "1.3.6.1.4.1.65230.5.4.3";
         /// <summary>Post-Quantum Statement Signing Key Hash (1.3.6.1.4.1.65230.5.4.4): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 1,952-byte ML-DSA-65 public key of the app's statement-signing key.</summary>
         public const string WorkloadStatementPqKeyHash = "1.3.6.1.4.1.65230.5.4.4";
@@ -62,6 +62,8 @@ namespace Privasys.RaTls
         public const string WorkloadToolsDigest = "1.3.6.1.4.1.65230.5.4.7";
         /// <summary>Policy Digest (1.3.6.1.4.1.65230.5.4.9): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document.</summary>
         public const string WorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9";
+        /// <summary>Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.</summary>
+        public const string PlatformClockKeyHash = "1.3.6.1.4.1.65230.5.4.10";
         /// <summary>Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".</summary>
         public const string WorkloadKeySource = "1.3.6.1.4.1.65230.6.1";
         /// <summary>Workload Key Exportable (1.3.6.1.4.1.65230.6.2): DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false..</summary>
@@ -123,6 +125,7 @@ namespace Privasys.RaTls
             ["1.3.6.1.4.1.65230.5.4.5"] = "Model Digest",
             ["1.3.6.1.4.1.65230.5.4.7"] = "Tools Digest",
             ["1.3.6.1.4.1.65230.5.4.9"] = "Policy Digest",
+            ["1.3.6.1.4.1.65230.5.4.10"] = "Platform Clock Key Hash",
             ["1.3.6.1.4.1.65230.6.1"] = "Workload Key Source",
             ["1.3.6.1.4.1.65230.6.2"] = "Workload Key Exportable",
             ["1.3.6.1.4.1.65230.6.3"] = "Workload State Root",
