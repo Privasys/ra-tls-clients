@@ -28,6 +28,17 @@ extern "C" {
 /// Error:   { "error": "description" }
 char *ratls_inspect(const char *host, uint16_t port, const char *ca_cert_path);
 
+/// ratls_inspect with connection options.
+///
+/// @param options_json Optional JSON object {"key_exchange": "prefer" | "require_hybrid"};
+///                     NULL or "" is ratls_inspect. With "require_hybrid" only the hybrid
+///                     post-quantum group X25519MLKEM768 is offered; a server without it
+///                     fails with the error kind "classical_key_exchange" (terminal: never
+///                     retried with "prefer").
+/// @return             As ratls_inspect; the result names the group in "key_exchange_group".
+char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_path,
+                         const char *options_json);
+
 /// Connect to an enclave and verify its RA-TLS certificate against a policy.
 ///
 /// @param host         Hostname or IP (null-terminated UTF-8).
@@ -37,20 +48,27 @@ char *ratls_inspect(const char *host, uint16_t port, const char *ca_cert_path);
 /// @return             JSON string — call ratls_free_string() when done.
 ///
 /// Policy JSON fields:
-///   - "tee": "sgx" | "tdx"                                (required)
-///   - "mrenclave": "hex64"                                 (optional, SGX)
-///   - "mrsigner": "hex64"                                  (optional, SGX)
-///   - "mrtd": "hex96"                                      (optional, TDX)
-///   - "report_data_mode": "deterministic"|"challenge"|"skip" (default: "deterministic")
-///   - "nonce": "hex"                                       (required if mode = "challenge")
-///   - "attestation_server": "https://..."                  (optional)
-///   - "attestation_server_token": "bearer-token"           (optional)
+///   - "tee": "sgx" | "tdx" | "sev-snp" | "nvidia-gpu"          (required)
+///   - "mrenclave", "mrsigner": "hex64"                        (optional, SGX)
+///   - "mrtd": "hex96"                                         (optional, TDX)
+///   - "attestation": "challenge" | "deterministic"            (default "challenge"; "none"
+///                                                              is refused here)
+///   - "attestation_server_token": "device-attestation-token"  (required: the device's token
+///                                                              for Privasys's attestation
+///                                                              server; without it nothing is
+///                                                              sent, kind "device_unattested")
+///   - "attestation_server": "https://..."                     (optional: ADDED, gets no token,
+///                                                              must confirm too)
+///   - "trust": "auto" | "fleet"                               (default "auto")
+///   - "key_exchange": "prefer" | "require_hybrid"             (default "prefer"; with
+///                                                              "require_hybrid" a server without
+///                                                              X25519MLKEM768 fails with kind
+///                                                              "classical_key_exchange", terminal)
 ///
-/// In challenge mode the nonce is sent in the TLS ClientHello (extension 0xFFBB)
-/// so the enclave binds it into a fresh attestation certificate.
+/// Every attestation server must confirm the quote; every error kind refuses the connection.
 ///
-/// Success: { "valid": true, ... }
-/// Error:   { "error": "description" }
+/// Success: { "valid": true, "key_exchange_group": "X25519MLKEM768", ... }
+/// Error:   { "error": "description", "kind": "..." }
 char *ratls_verify(const char *host, uint16_t port, const char *ca_cert_path,
                    const char *policy_json);
 
@@ -101,12 +119,14 @@ char *ratls_request(const char *method, const char *host, uint16_t port,
 ///                     that is not an enclave is reached with {"attestation": "none",
 ///                     "trust": "public"}: an ordinary TLS connection verified against the
 ///                     public PKI, no evidence exchange.
+///                     "key_exchange": "prefer" | "require_hybrid" is as in ratls_verify;
+///                     the result names the group in "key_exchange_group".
 char *ratls_request_with(const char *method, const char *host, uint16_t port,
                          const char *ca_cert_path, const char *path, const char *body,
                          const char *headers_json, const char *options_json);
 
-/// Free a string previously returned by ratls_inspect, ratls_verify,
-/// ratls_post, ratls_request, or ratls_request_with.
+/// Free a string previously returned by ratls_inspect, ratls_inspect_with,
+/// ratls_verify, ratls_post, ratls_request, or ratls_request_with.
 void ratls_free_string(char *ptr);
 
 /// A response with its body as raw bytes, from ratls_request_bytes.

@@ -353,6 +353,48 @@ pub unsafe extern "C" fn ratls_inspect(
     port: u16,
     ca_cert_pem_path: *const c_char,
 ) -> *mut c_char {
+    inspect_inner(
+        host,
+        port,
+        ca_cert_pem_path,
+        ratls_client::KeyExchange::Prefer,
+    )
+}
+
+/// `ratls_inspect` with connection options: `options_json` is an optional
+/// JSON object `{"key_exchange": "prefer" | "require_hybrid"}`, as in
+/// `ratls_verify`. NULL or empty is `ratls_inspect`. With `"require_hybrid"`
+/// a server without the hybrid post-quantum group fails with the error kind
+/// `classical_key_exchange`, which is terminal.
+#[no_mangle]
+pub unsafe extern "C" fn ratls_inspect_with(
+    host: *const c_char,
+    port: u16,
+    ca_cert_pem_path: *const c_char,
+    options_json: *const c_char,
+) -> *mut c_char {
+    let key_exchange = if options_json.is_null() {
+        ratls_client::KeyExchange::Prefer
+    } else {
+        match read_c_str(options_json) {
+            Ok(s) if s.trim().is_empty() => ratls_client::KeyExchange::Prefer,
+            Ok(s) => match parse_key_exchange(&s) {
+                Ok(k) => k,
+                Err(e) => return json_error_kind(&e, "config"),
+            },
+            Err(e) => return json_error(e),
+        }
+    };
+    inspect_inner(host, port, ca_cert_pem_path, key_exchange)
+}
+
+/// The inspection shared by `ratls_inspect` and `ratls_inspect_with`.
+unsafe fn inspect_inner(
+    host: *const c_char,
+    port: u16,
+    ca_cert_pem_path: *const c_char,
+    key_exchange: ratls_client::KeyExchange,
+) -> *mut c_char {
     let host_str = match read_c_str(host) {
         Ok(s) => s,
         Err(e) => return json_error(e),
@@ -369,12 +411,22 @@ pub unsafe extern "C" fn ratls_inspect(
 
     // Inspection asks for deterministic evidence so the TEE family and the
     // measurements can be shown; nothing is verified against a policy here.
-    let client =
-        match ratls_client::RaTlsClient::connect_deterministic(&host_str, port, ca_path.as_deref())
-        {
-            Ok(c) => c,
-            Err(e) => return json_error(&format!("connection failed: {e}")),
-        };
+    let client = match ratls_client::RaTlsClient::connect_with(
+        &host_str,
+        port,
+        ratls_client::ConnectOptions {
+            ca_cert_pem: ca_path,
+            attestation: ratls_client::AttestationMode::Deterministic,
+            key_exchange,
+            ..ratls_client::ConnectOptions::default()
+        },
+    ) {
+        Ok(c) => c,
+        Err(e) if ratls_client::is_classical_key_exchange(&e) => {
+            return json_error_kind(&format!("connection failed: {e}"), "classical_key_exchange")
+        }
+        Err(e) => return json_error(&format!("connection failed: {e}")),
+    };
 
     let mut info = client.inspect_certificate();
     let tee_type = client
@@ -1503,6 +1555,29 @@ mod key_exchange_ffi {
         assert_eq!(kind_of(out), "classical_key_exchange");
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inspect_with_refuses_a_classical_server_once() {
+        let (port, accepts) = classical_server();
+        let host = CString::new("127.0.0.1").unwrap();
+        let opts = CString::new(r#"{"key_exchange":"require_hybrid"}"#).unwrap();
+        let out =
+            unsafe { ratls_inspect_with(host.as_ptr(), port, std::ptr::null(), opts.as_ptr()) };
+        assert_eq!(kind_of(out), "classical_key_exchange");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn inspect_with_refuses_an_unknown_value_before_dialling() {
+        let (port, accepts) = classical_server();
+        let host = CString::new("127.0.0.1").unwrap();
+        let opts = CString::new(r#"{"key_exchange":"require"}"#).unwrap();
+        let out =
+            unsafe { ratls_inspect_with(host.as_ptr(), port, std::ptr::null(), opts.as_ptr()) };
+        assert_eq!(kind_of(out), "config");
+        assert_eq!(accepts.load(Ordering::SeqCst), 0);
     }
 
     #[test]
