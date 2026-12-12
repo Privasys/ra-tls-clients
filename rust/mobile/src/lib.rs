@@ -114,16 +114,18 @@ struct OidEntry {
 #[derive(serde::Serialize)]
 struct ErrorResult {
     error: String,
-    /// Stable failure category so the caller can pick the right recovery UX:
-    /// `as_unreachable` → offer to continue; `quote_invalid`/`as_rejected` →
-    /// show the problem with an explicit override; `connection`/`config` → hard
-    /// error. Omitted only for the legacy `json_error` path.
+    /// Stable failure category, so the caller can tell the user what went wrong:
+    /// `as_unreachable` (a server could not be asked), `quote_invalid` or
+    /// `as_rejected` (a definite bad verdict), `device_unattested` (no device
+    /// token), `app_mismatch`, `connection` or `config`. Every kind refuses the
+    /// connection: none of them may be continued past or overridden. Omitted
+    /// only for the legacy `json_error` path.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     /// The evidence family the enclave presented ("tdx-gpu", ...), when its
     /// evidence was fetched before the verification failed. Unverified: it
     /// only lets a caller refuse a GPU enclave the attestation service could
-    /// not vouch for, rather than offer to continue.
+    /// not vouch for.
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence_family: Option<String>,
 }
@@ -474,9 +476,8 @@ pub unsafe extern "C" fn ratls_verify(
         Err(e) => return json_error_kind(&format!("connection failed: {e}"), "connection"),
     };
 
-    // Typed verification so the caller can distinguish an unreachable
-    // attestation service (offer to continue) from a definite bad verdict
-    // (show the problem, allow an explicit override).
+    // Typed verification, so the caller can tell an unreachable attestation
+    // server from a definite bad verdict. Both refuse the connection.
     match client.verify_certificate_typed(&policy) {
         Ok(verified_info) => {
             let result = cert_info_to_result(&verified_info, Some(policy.tee));

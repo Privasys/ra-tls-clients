@@ -822,15 +822,15 @@ pub fn spki_der_of(der: &[u8]) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------------------
 
 /// Category of an RA-TLS verification failure, so a caller can tell a definite
-/// bad verdict (show the problem, allow an explicit override) from an
-/// inconclusive one (attestation service unreachable — offer to continue).
+/// bad verdict from an inconclusive one (an attestation server that could not
+/// be asked). Every category refuses the connection: none is a reason to
+/// continue without verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyErrorKind {
-    /// Bad caller input (policy/JSON/arguments). A programming error, not
-    /// something the user should be asked to override.
+    /// Bad caller input (policy/JSON/arguments). A programming error.
     Config,
     /// Could not connect to, or complete the TLS handshake with, the enclave.
-    /// There is nothing to proceed to — retry, don't override.
+    /// There is nothing to proceed to: retry.
     Connection,
     /// A quote was present but failed a local check: missing/mock quote, wrong
     /// TEE family, measurement mismatch, `report_data`/channel-binder mismatch,
@@ -838,7 +838,8 @@ pub enum VerifyErrorKind {
     /// negative verdict.
     QuoteInvalid,
     /// The attestation service was unreachable, timed out, or returned a
-    /// response we could not interpret — no clear verdict either way.
+    /// response we could not interpret: no clear verdict either way, and the
+    /// connection is refused.
     AsUnreachable,
     /// The attestation service returned a clear negative verdict (an HTTP error
     /// status, or a non-accepted quote status). A definite negative verdict.
@@ -1413,8 +1414,8 @@ fn verify_quote_with(
         });
     }
 
-    // A response we cannot interpret is not a verdict — treat as unreachable so
-    // the caller offers a continue/bypass rather than a hard rejection.
+    // A response we cannot interpret is not a verdict: it is reported as
+    // unreachable, and it refuses the connection like every other failure.
     let resp_body: serde_json::Value = serde_json::from_slice(&resp_raw).map_err(|e| {
         VerifyError::new(
             VerifyErrorKind::AsUnreachable,
