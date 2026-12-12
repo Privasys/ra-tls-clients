@@ -2200,6 +2200,66 @@ impl TrustSelection {
     }
 }
 
+/// Which TLS key exchange a connection accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyExchange {
+    /// The default: the hybrid post-quantum group (X25519MLKEM768) is
+    /// offered first and a classical group is accepted.
+    /// [`RaTlsClient::key_exchange_group`] reports which one was negotiated.
+    #[default]
+    Prefer,
+    /// X25519MLKEM768 is offered alone and checked after the handshake; a
+    /// server without it fails the connection with [`ClassicalKeyExchange`].
+    RequireHybrid,
+}
+
+impl KeyExchange {
+    /// Parses "prefer" or "require_hybrid".
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "prefer" => Some(Self::Prefer),
+            "require_hybrid" => Some(Self::RequireHybrid),
+            _ => None,
+        }
+    }
+}
+
+/// The name of the hybrid post-quantum TLS group, as
+/// [`RaTlsClient::key_exchange_group`] reports it.
+pub const HYBRID_KEY_EXCHANGE_GROUP: &str = "X25519MLKEM768";
+
+/// The error a connection fails with when [`KeyExchange::RequireHybrid`] is
+/// set and the hybrid post-quantum group was not negotiated. It is terminal:
+/// a caller never answers it by connecting again with [`KeyExchange::Prefer`],
+/// as that is the downgrade the requirement exists to stop. Find it in an
+/// `io::Error` with [`is_classical_key_exchange`].
+#[derive(Debug)]
+pub struct ClassicalKeyExchange {
+    detail: String,
+}
+
+impl std::fmt::Display for ClassicalKeyExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): {}",
+            self.detail
+        )
+    }
+}
+
+impl std::error::Error for ClassicalKeyExchange {}
+
+fn classical(detail: String) -> io::Error {
+    io::Error::new(io::ErrorKind::Other, ClassicalKeyExchange { detail })
+}
+
+/// Whether `e` is a [`ClassicalKeyExchange`] failure.
+pub fn is_classical_key_exchange(e: &io::Error) -> bool {
+    e.get_ref()
+        .map_or(false, |inner| inner.is::<ClassicalKeyExchange>())
+}
+
 /// Options for [`RaTlsClient::connect_with`].
 #[derive(Default)]
 pub struct ConnectOptions {
@@ -2226,6 +2286,10 @@ pub struct ConnectOptions {
     /// Which anchors the server chain must reach. Defaults to
     /// [`TrustSelection::Auto`].
     pub trust: TrustSelection,
+    /// Which TLS key exchange the connection accepts. Default:
+    /// [`KeyExchange::Prefer`]. It covers this connection only: requests to
+    /// the attestation servers use their own TLS.
+    pub key_exchange: KeyExchange,
 }
 
 /// A verified RA-TLS v2 connection.
@@ -2307,8 +2371,12 @@ impl RaTlsClient {
 
     /// Connect with explicit options.
     pub fn connect_with(host: &str, port: u16, opts: ConnectOptions) -> io::Result<Self> {
-        let builder =
-            Self::config_builder(opts.ca_cert_pem.as_deref(), opts.trust, opts.attestation)?;
+        let builder = Self::config_builder(
+            opts.ca_cert_pem.as_deref(),
+            opts.trust,
+            opts.attestation,
+            opts.key_exchange,
+        )?;
         let mut presented = None;
         let config = match (opts.client_cert_der, opts.client_key_pkcs8) {
             (Some(chain), Some(key)) => {
@@ -2330,7 +2398,7 @@ impl RaTlsClient {
                 ))
             }
         };
-        let mut client = Self::finish_connect(host, port, config)?;
+        let mut client = Self::finish_connect(host, port, config, opts.key_exchange)?;
         client.mode = opts.attestation;
         client.framing = opts.framing;
         client.client_evidence = opts.client_evidence;
@@ -2353,6 +2421,7 @@ impl RaTlsClient {
         ca_cert_pem: Option<&str>,
         trust: TrustSelection,
         attestation: AttestationMode,
+        key_exchange: KeyExchange,
     ) -> io::Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>> {
         let anchors = match ca_cert_pem {
             Some(path) => fleet::trust_anchors_from_file(path)?,
@@ -2378,15 +2447,30 @@ impl RaTlsClient {
                 }
             }
         };
-        Ok(
-            ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                .dangerous()
-                .with_custom_certificate_verifier(verifier),
-        )
+        let builder = match key_exchange {
+            KeyExchange::Prefer => {
+                ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            }
+            KeyExchange::RequireHybrid => {
+                let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+                ClientConfig::builder_with_provider(Arc::new(provider))
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?
+            }
+        };
+        Ok(builder
+            .dangerous()
+            .with_custom_certificate_verifier(verifier))
     }
 
     /// Shared TCP + TLS connection logic.
-    fn finish_connect(host: &str, port: u16, mut config: ClientConfig) -> io::Result<Self> {
+    fn finish_connect(
+        host: &str,
+        port: u16,
+        mut config: ClientConfig,
+        key_exchange: KeyExchange,
+    ) -> io::Result<Self> {
         // Advertise the Privasys RA-TLS marker first so gateways that
         // front enclave hosts know to *splice* the connection (pure L4
         // forwarding) instead of terminating with their public LE cert.
@@ -2414,8 +2498,28 @@ impl RaTlsClient {
         let tcp = TcpStream::connect(format!("{}:{}", host, port))?;
         let mut tls = StreamOwned::new(conn, tcp);
 
-        // Force handshake
-        tls.flush()?;
+        // Force handshake. With the hybrid group offered alone, a
+        // handshake_failure alert means the server has no group in common.
+        if let Err(e) = tls.flush() {
+            let refused = e
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                .map_or(false, |r| {
+                    *r == rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure)
+                });
+            if key_exchange == KeyExchange::RequireHybrid && refused {
+                return Err(classical(format!(
+                    "the server refused a handshake that offered only X25519MLKEM768 ({e})"
+                )));
+            }
+            return Err(e);
+        }
+        if key_exchange == KeyExchange::RequireHybrid {
+            let group = tls.conn.negotiated_key_exchange_group().map(|g| g.name());
+            if group != Some(rustls::NamedGroup::X25519MLKEM768) {
+                return Err(classical(format!("negotiated {group:?}")));
+            }
+        }
 
         // Save peer certs
         let peer_certs: Vec<Vec<u8>> = tls
@@ -2439,6 +2543,17 @@ impl RaTlsClient {
             context: None,
             closed: false,
         })
+    }
+
+    /// The name of the negotiated TLS key-exchange group, e.g.
+    /// "X25519MLKEM768" (the hybrid post-quantum group) or "X25519"; empty
+    /// when none was negotiated.
+    pub fn key_exchange_group(&self) -> String {
+        self.stream
+            .conn
+            .negotiated_key_exchange_group()
+            .map(|g| format!("{:?}", g.name()))
+            .unwrap_or_default()
     }
 
     // -- evidence exchange --------------------------------------------------
@@ -4400,5 +4515,127 @@ mod key_exportable_tests {
             workload_key_exportable(&[ext(&[0x01, 0x01, 0xff]), ext(&[0x01, 0x01, 0x00])]),
             Unknown
         );
+    }
+}
+
+#[cfg(test)]
+mod key_exchange {
+    //! KeyExchange::RequireHybrid: the hybrid post-quantum group or no
+    //! connection, after one dial and never a weaker second one.
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const INT_PATH: &str = "tests/certs/test-intermediate.pem";
+    const INT: &str = include_str!("../tests/certs/test-intermediate.pem");
+    const LEAF: &str = include_str!("../tests/certs/test-leaf.pem");
+    const KEY: &str = include_str!("../tests/certs/test-leaf-key.pem");
+
+    /// A TLS 1.3 server that completes handshakes with the given groups and
+    /// counts the connections it accepted.
+    fn serve(
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> (u16, Arc<AtomicUsize>) {
+        let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut KEY.as_bytes())
+            .unwrap()
+            .unwrap();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = groups;
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counted = accepts.clone();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let cfg = cfg.clone();
+                std::thread::spawn(move || {
+                    let mut conn = rustls::ServerConnection::new(cfg).unwrap();
+                    let _ = conn.complete_io(&mut sock);
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                });
+            }
+        });
+        (port, accepts)
+    }
+
+    fn connect(port: u16, key_exchange: KeyExchange) -> io::Result<RaTlsClient> {
+        RaTlsClient::connect_with(
+            "127.0.0.1",
+            port,
+            ConnectOptions {
+                ca_cert_pem: Some(INT_PATH.into()),
+                attestation: AttestationMode::None,
+                trust: TrustSelection::Fleet,
+                key_exchange,
+                ..ConnectOptions::default()
+            },
+        )
+    }
+
+    fn hybrid_server() -> (u16, Arc<AtomicUsize>) {
+        serve(rustls::crypto::aws_lc_rs::default_provider().kx_groups)
+    }
+
+    fn classical_server() -> (u16, Arc<AtomicUsize>) {
+        serve(vec![rustls::crypto::aws_lc_rs::kx_group::X25519])
+    }
+
+    #[test]
+    fn prefer_reports_the_hybrid_group() {
+        let (port, _) = hybrid_server();
+        let c = connect(port, KeyExchange::Prefer).expect("connect");
+        assert_eq!(c.key_exchange_group(), HYBRID_KEY_EXCHANGE_GROUP);
+    }
+
+    #[test]
+    fn prefer_accepts_a_classical_group_and_names_it() {
+        let (port, _) = classical_server();
+        let c = connect(port, KeyExchange::Prefer).expect("connect");
+        assert_eq!(c.key_exchange_group(), "X25519");
+    }
+
+    #[test]
+    fn require_hybrid_accepts_the_hybrid_group() {
+        let (port, _) = hybrid_server();
+        let c = connect(port, KeyExchange::RequireHybrid).expect("connect");
+        assert_eq!(c.key_exchange_group(), HYBRID_KEY_EXCHANGE_GROUP);
+    }
+
+    /// Terminal: one dial, a ClassicalKeyExchange error, no second dial.
+    #[test]
+    fn require_hybrid_refuses_a_classical_server_once() {
+        let (port, accepts) = classical_server();
+        let err = match connect(port, KeyExchange::RequireHybrid) {
+            Ok(_) => panic!("a classical server was accepted"),
+            Err(e) => e,
+        };
+        assert!(is_classical_key_exchange(&err), "{err}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn parse_knows_two_values_only() {
+        assert_eq!(KeyExchange::parse("prefer"), Some(KeyExchange::Prefer));
+        assert_eq!(
+            KeyExchange::parse("require_hybrid"),
+            Some(KeyExchange::RequireHybrid)
+        );
+        assert_eq!(KeyExchange::parse("require"), None);
+        assert_eq!(KeyExchange::parse(""), None);
+        assert_eq!(KeyExchange::default(), KeyExchange::Prefer);
     }
 }

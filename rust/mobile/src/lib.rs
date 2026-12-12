@@ -40,6 +40,10 @@ use ratls_client::{
 #[derive(serde::Serialize)]
 struct AttestationResult {
     valid: bool,
+    /// The negotiated TLS key-exchange group, e.g. "X25519MLKEM768" (the
+    /// hybrid post-quantum group) or "X25519".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_exchange_group: Option<String>,
     tee_type: Option<String>,
     mrenclave: Option<String>,
     mrsigner: Option<String>,
@@ -117,7 +121,9 @@ struct ErrorResult {
     /// Stable failure category, so the caller can tell the user what went wrong:
     /// `as_unreachable` (a server could not be asked), `quote_invalid` or
     /// `as_rejected` (a definite bad verdict), `device_unattested` (no device
-    /// token), `app_mismatch`, `connection` or `config`. Every kind refuses the
+    /// token), `classical_key_exchange` (the hybrid post-quantum group was
+    /// required and not negotiated), `app_mismatch`, `connection` or `config`.
+    /// Every kind refuses the
     /// connection: none of them may be continued past or overridden. Omitted
     /// only for the legacy `json_error` path.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +165,7 @@ fn cert_info_to_result(info: &CertInfo, tee_type: Option<TeeType>) -> Attestatio
 
     AttestationResult {
         valid: true,
+        key_exchange_group: None,
         tee_type: tee_str,
         mrenclave: info.quote.as_ref().and_then(|q| {
             if is_sgx {
@@ -390,7 +397,8 @@ pub unsafe extern "C" fn ratls_inspect(
             });
         }
     }
-    let result = cert_info_to_result(&info, tee_type);
+    let mut result = cert_info_to_result(&info, tee_type);
+    result.key_exchange_group = group_of(&client);
     to_c_string(&serde_json::to_string(&result).unwrap_or_default())
 }
 
@@ -422,6 +430,12 @@ pub unsafe extern "C" fn ratls_inspect(
 /// runtime's cached quote). `"none"` (legacy `report_data_mode` `"skip"`)
 /// has no evidence and is refused here: it is only for plain TLS to a host
 /// that is not an enclave, with trust `"public"`. A `nonce` is ignored.
+///
+/// `key_exchange` is `"prefer"` (default: the hybrid post-quantum group
+/// X25519MLKEM768 is offered first and a classical one accepted) or
+/// `"require_hybrid"` (offered alone; otherwise the connection fails with the
+/// kind `classical_key_exchange`, which is terminal: never retried with
+/// `"prefer"`). The result names the negotiated group in `key_exchange_group`.
 #[no_mangle]
 pub unsafe extern "C" fn ratls_verify(
     host: *const c_char,
@@ -456,6 +470,10 @@ pub unsafe extern "C" fn ratls_verify(
         Ok(t) => t,
         Err(e) => return json_error_kind(&e, "config"),
     };
+    let key_exchange = match parse_key_exchange(&policy_str) {
+        Ok(k) => k,
+        Err(e) => return json_error_kind(&e, "config"),
+    };
     if let Err((e, kind)) = check_verify(&policy, attestation) {
         return json_error_kind(&e, kind);
     }
@@ -467,20 +485,22 @@ pub unsafe extern "C" fn ratls_verify(
             ca_cert_pem: ca_path,
             attestation,
             trust,
+            key_exchange,
             ..ratls_client::ConnectOptions::default()
         },
     );
 
     let mut client = match client {
         Ok(c) => c,
-        Err(e) => return json_error_kind(&format!("connection failed: {e}"), "connection"),
+        Err(e) => return json_error_kind(&format!("connection failed: {e}"), connect_kind(&e)),
     };
 
     // Typed verification, so the caller can tell an unreachable attestation
     // server from a definite bad verdict. Both refuse the connection.
     match client.verify_certificate_typed(&policy) {
         Ok(verified_info) => {
-            let result = cert_info_to_result(&verified_info, Some(policy.tee));
+            let mut result = cert_info_to_result(&verified_info, Some(policy.tee));
+            result.key_exchange_group = group_of(&client);
             to_c_string(&serde_json::to_string(&result).unwrap_or_default())
         }
         Err(e) => json_error_kind_family(
@@ -570,13 +590,14 @@ unsafe fn request_inner(
     body: *const c_char,
     headers_json: *const c_char,
     options_json: *const c_char,
-) -> Result<(u16, Vec<u8>), *mut c_char> {
+) -> Result<(u16, Vec<u8>, String), *mut c_char> {
     let defaults = (
         ratls_client::AttestationMode::Challenge,
         ratls_client::TrustSelection::Auto,
+        ratls_client::KeyExchange::Prefer,
     );
     let mut app_id: Option<[u8; 16]> = None;
-    let (attestation, trust) = if options_json.is_null() {
+    let (attestation, trust, key_exchange) = if options_json.is_null() {
         defaults
     } else {
         match read_c_str(options_json) {
@@ -628,7 +649,11 @@ unsafe fn request_inner(
                         Err(e) => return Err(json_error_kind(&e, "config")),
                     };
                 }
-                (attestation, trust)
+                let key_exchange = match parse_key_exchange(&s) {
+                    Ok(k) => k,
+                    Err(e) => return Err(json_error_kind(&e, "config")),
+                };
+                (attestation, trust, key_exchange)
             }
             Err(e) => return Err(json_error(e)),
         }
@@ -698,6 +723,7 @@ unsafe fn request_inner(
             ca_cert_pem: ca_path,
             attestation,
             trust,
+            key_exchange,
             ..ratls_client::ConnectOptions::default()
         },
     ) {
@@ -705,7 +731,7 @@ unsafe fn request_inner(
         Err(e) => {
             return Err(json_error_kind(
                 &format!("connection failed: {e}"),
-                "connection",
+                connect_kind(&e),
             ))
         }
     };
@@ -737,6 +763,7 @@ unsafe fn request_inner(
         }
     }
 
+    let group = client.key_exchange_group();
     let (status, resp_body) = match client.http_request(
         &method_str,
         &path_str,
@@ -752,7 +779,7 @@ unsafe fn request_inner(
         Err(e) => return Err(json_error(&format!("request failed: {e}"))),
     };
 
-    Ok((status, resp_body))
+    Ok((status, resp_body, group))
 }
 
 /// `ratls_request` with connection options: `options_json` is an optional
@@ -764,6 +791,8 @@ unsafe fn request_inner(
 /// otherwise nothing is sent and the error has the kind `app_mismatch`. A host that is not an enclave (the identity provider)
 /// is reached with `{"attestation": "none", "trust": "public"}`: an ordinary
 /// TLS connection verified against the public PKI, no evidence exchange.
+/// `"key_exchange": "prefer" | "require_hybrid"` is as in `ratls_verify`, and
+/// the result names the negotiated group in `key_exchange_group`.
 #[no_mangle]
 pub unsafe extern "C" fn ratls_request_with(
     method: *const c_char,
@@ -785,15 +814,18 @@ pub unsafe extern "C" fn ratls_request_with(
         headers_json,
         options_json,
     ) {
-        Ok((status, resp_body)) => {
+        Ok((status, resp_body, group)) => {
             #[derive(serde::Serialize)]
             struct RequestResult {
                 status: u16,
                 body: String,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                key_exchange_group: Option<String>,
             }
             let result = RequestResult {
                 status,
                 body: String::from_utf8_lossy(&resp_body).into_owned(),
+                key_exchange_group: Some(group).filter(|g| !g.is_empty()),
             };
             to_c_string(
                 &serde_json::to_string(&result)
@@ -843,7 +875,7 @@ pub unsafe extern "C" fn ratls_request_bytes(
         headers_json,
         options_json,
     ) {
-        Ok((status, resp_body)) => {
+        Ok((status, resp_body, _)) => {
             let body_len = resp_body.len();
             let body = if body_len == 0 {
                 std::ptr::null_mut()
@@ -1003,6 +1035,38 @@ fn same_origin(a: &str, b: &str) -> bool {
         Some(format!("{scheme}://{authority}"))
     }
     matches!((origin(a), origin(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// Parses the optional `key_exchange` key of a policy or options JSON object:
+/// "prefer" (the default) or "require_hybrid".
+fn parse_key_exchange(json: &str) -> Result<ratls_client::KeyExchange, String> {
+    #[derive(serde::Deserialize)]
+    struct K {
+        #[serde(default)]
+        key_exchange: Option<String>,
+    }
+    let k: K = serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+    match k.key_exchange.as_deref() {
+        None => Ok(ratls_client::KeyExchange::Prefer),
+        Some(s) => ratls_client::KeyExchange::parse(s)
+            .ok_or_else(|| format!("unknown key_exchange: {s} (prefer | require_hybrid)")),
+    }
+}
+
+/// The error kind of a failed connect: `classical_key_exchange` when the
+/// hybrid post-quantum group was required and not negotiated (terminal: never
+/// retried with "prefer"), `connection` otherwise.
+fn connect_kind(e: &std::io::Error) -> &'static str {
+    if ratls_client::is_classical_key_exchange(e) {
+        "classical_key_exchange"
+    } else {
+        "connection"
+    }
+}
+
+/// The negotiated key-exchange group, when there is one.
+fn group_of(client: &ratls_client::RaTlsClient) -> Option<String> {
+    Some(client.key_exchange_group()).filter(|g| !g.is_empty())
 }
 
 /// Parses the optional `trust` key of a policy or options JSON object.
@@ -1342,5 +1406,117 @@ mod attestation_server_rules {
         assert!(check_unattested(AttestationMode::None, Auto).is_err());
         assert!(check_unattested(AttestationMode::Challenge, Fleet).is_ok());
         assert!(check_unattested(AttestationMode::Challenge, Auto).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod key_exchange_ffi {
+    //! "key_exchange": "require_hybrid" against a server without the hybrid
+    //! group fails with the kind classical_key_exchange, after one dial.
+    use super::*;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use std::ffi::{CStr, CString};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const INT: &[u8] = include_bytes!("../../tests/certs/test-intermediate.pem");
+    const LEAF: &[u8] = include_bytes!("../../tests/certs/test-leaf.pem");
+    const KEY: &[u8] = include_bytes!("../../tests/certs/test-leaf-key.pem");
+
+    /// A TLS 1.3 server offering X25519 alone, counting connections.
+    fn classical_server() -> (u16, Arc<AtomicUsize>) {
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(LEAF)
+            .chain(CertificateDer::pem_slice_iter(INT))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(KEY).unwrap();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counted = accepts.clone();
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut conn = rustls::ServerConnection::new(cfg.clone()).unwrap();
+                let _ = conn.complete_io(&mut sock);
+            }
+        });
+        (port, accepts)
+    }
+
+    fn kind_of(out: *mut c_char) -> String {
+        let s = unsafe { CStr::from_ptr(out) }.to_str().unwrap().to_string();
+        unsafe { ratls_free_string(out) };
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        v["kind"].as_str().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn verify_refuses_a_classical_server_once() {
+        let (port, accepts) = classical_server();
+        let host = CString::new("127.0.0.1").unwrap();
+        let policy = CString::new(
+            r#"{"tee":"tdx","attestation":"deterministic","attestation_server_token":"t","key_exchange":"require_hybrid"}"#,
+        )
+        .unwrap();
+        let out = unsafe { ratls_verify(host.as_ptr(), port, std::ptr::null(), policy.as_ptr()) };
+        assert_eq!(kind_of(out), "classical_key_exchange");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_request_refuses_a_classical_server_once() {
+        let (port, accepts) = classical_server();
+        let method = CString::new("GET").unwrap();
+        let host = CString::new("127.0.0.1").unwrap();
+        let path = CString::new("/").unwrap();
+        let opts = CString::new(
+            r#"{"attestation":"none","trust":"public","key_exchange":"require_hybrid"}"#,
+        )
+        .unwrap();
+        let out = unsafe {
+            ratls_request_with(
+                method.as_ptr(),
+                host.as_ptr(),
+                port,
+                std::ptr::null(),
+                path.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                opts.as_ptr(),
+            )
+        };
+        assert_eq!(kind_of(out), "classical_key_exchange");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn key_exchange_parses_two_values_and_refuses_others() {
+        assert_eq!(
+            parse_key_exchange("{}"),
+            Ok(ratls_client::KeyExchange::Prefer)
+        );
+        assert_eq!(
+            parse_key_exchange(r#"{"key_exchange":"require_hybrid"}"#),
+            Ok(ratls_client::KeyExchange::RequireHybrid)
+        );
+        assert!(parse_key_exchange(r#"{"key_exchange":"require"}"#).is_err());
+        let io = std::io::Error::new(std::io::ErrorKind::Other, "refused");
+        assert_eq!(connect_kind(&io), "connection");
     }
 }

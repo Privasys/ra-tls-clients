@@ -21,6 +21,11 @@ aws-lc-rs = "1"
 # copy aws-lc-rs links; default features off, as aws-lc-rs has them.
 aws-lc-sys = { version = "0.47", default-features = false }
 
+[dev-dependencies]
+# A classical-only TLS server for the key-exchange tests; the same rustls the
+# library already builds on.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

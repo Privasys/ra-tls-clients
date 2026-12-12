@@ -632,6 +632,7 @@ dependencies = [
  "aws-lc-sys",
  "hex",
  "ratls-client",
+ "rustls",
  "serde",
  "serde_json",
 ]
