@@ -18,6 +18,9 @@ import {
   AttestError,
   AttestationMode,
   CONTEXT_LEN,
+  ClassicalKeyExchangeError,
+  HYBRID_KEY_EXCHANGE_GROUP,
+  KeyExchange,
   EXPORTER_LABEL_CLIENT,
   EXPORTER_LABEL_SERVER,
   Framing,
@@ -1266,5 +1269,77 @@ describe("workloadKeyExportable", () => {
     assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0x01])]), "unknown");
     assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0xff, 0x00])]), "unknown");
     assert.equal(m.workloadKeyExportable([ext([0x01, 0x01, 0xff]), ext([0x01, 0x01, 0x00])]), "unknown");
+  });
+});
+
+describe("key exchange", () => {
+  const hasHybrid = (() => {
+    const [major, minor] = process.versions.openssl.split(".").map(Number);
+    return major > 3 || (major === 3 && minor >= 5);
+  })();
+
+  /** A TLS 1.3 server offering only the given groups, counting connections. */
+  async function groupServer(groups: string): Promise<{ port: number; accepts: () => number; close: () => void }> {
+    let accepts = 0;
+    const sockets = new Set<net.Socket>();
+    const server = tls.createServer({
+      cert: TEST_LEAF_PEM + TEST_INT_PEM,
+      key: TEST_LEAF_KEY_PEM,
+      minVersion: "TLSv1.3",
+      ecdhCurve: groups,
+    }, (sock) => { sockets.add(sock); sock.on("close", () => sockets.delete(sock)); });
+    server.on("connection", () => { accepts++; });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return {
+      port: (server.address() as net.AddressInfo).port,
+      accepts: () => accepts,
+      close: () => { for (const s of sockets) s.destroy(); server.close(); },
+    };
+  }
+
+  test("an unknown value is refused when the client is made", () => {
+    assert.throws(() => new RaTlsClient("127.0.0.1", 1, { keyExchange: "require" as KeyExchange }), /unknown key exchange/);
+  });
+
+  test("require_hybrid cannot be combined with another group list", () => {
+    assert.throws(
+      () => new RaTlsClient("127.0.0.1", 1, { keyExchange: KeyExchange.RequireHybrid, keyExchangeGroups: "X25519" }),
+      /cannot be combined/,
+    );
+  });
+
+  test("require_hybrid refuses a classical server after one dial", { skip: !hasHybrid && "OpenSSL before 3.5" }, async () => {
+    const srv = await groupServer("X25519");
+    try {
+      const c = new RaTlsClient("127.0.0.1", srv.port, {
+        caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet,
+        keyExchange: KeyExchange.RequireHybrid,
+      });
+      await assert.rejects(c.connect(), (e: unknown) => e instanceof ClassicalKeyExchangeError);
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(srv.accepts(), 1);
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("require_hybrid connects to a hybrid server", { skip: !hasHybrid && "OpenSSL before 3.5" }, async () => {
+    const srv = await groupServer(`${HYBRID_KEY_EXCHANGE_GROUP}:X25519`);
+    try {
+      const c = new RaTlsClient("127.0.0.1", srv.port, {
+        caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet,
+        keyExchange: KeyExchange.RequireHybrid,
+      });
+      await c.connect();
+      // Named by Node 24.22 and later, left empty by earlier releases.
+      assert.ok([HYBRID_KEY_EXCHANGE_GROUP, ""].includes(c.keyExchangeGroup), `unexpected group ${c.keyExchangeGroup}`);
+      c.close();
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("require_hybrid on a Node without the group refuses before dialling", { skip: hasHybrid && "this Node has the group" }, () => {
+    assert.throws(() => new RaTlsClient("127.0.0.1", 1, { keyExchange: KeyExchange.RequireHybrid }), /OpenSSL 3\.5/);
   });
 });

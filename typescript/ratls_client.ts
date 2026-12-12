@@ -232,6 +232,43 @@ export const TrustMode = {
 } as const;
 export type TrustMode = (typeof TrustMode)[keyof typeof TrustMode];
 
+/**
+ * Which TLS key exchange a connection accepts.
+ *
+ * - Prefer (default): the runtime's own groups, the hybrid post-quantum
+ *   X25519MLKEM768 first on Node built with OpenSSL 3.5 or later; a classical
+ *   group is accepted.
+ * - RequireHybrid: X25519MLKEM768 alone. A server without it fails the
+ *   connection with ClassicalKeyExchangeError, which is terminal: it is never
+ *   answered by connecting again with Prefer. A Node without the group
+ *   (OpenSSL before 3.5) refuses before dialling.
+ */
+export const KeyExchange = {
+  Prefer: "prefer",
+  RequireHybrid: "require_hybrid",
+} as const;
+export type KeyExchange = (typeof KeyExchange)[keyof typeof KeyExchange];
+
+/** The name of the hybrid post-quantum TLS group. */
+export const HYBRID_KEY_EXCHANGE_GROUP = "X25519MLKEM768";
+
+/**
+ * The connection required the hybrid post-quantum key exchange and did not
+ * negotiate it. Terminal: never answered by connecting again with Prefer.
+ */
+export class ClassicalKeyExchangeError extends Error {
+  constructor(detail: string) {
+    super(`ratls: the connection did not negotiate the hybrid post-quantum key exchange (X25519MLKEM768): `);
+    this.name = "ClassicalKeyExchangeError";
+  }
+}
+
+/** Whether this Node's OpenSSL (3.5 or later) has the hybrid group. */
+function runtimeHasHybridGroup(): boolean {
+  const [major, minor] = (process.versions.openssl ?? "0.0").split(".").map(Number);
+  return major > 3 || (major === 3 && minor >= 5);
+}
+
 /** The verifier a connection actually satisfied: Fleet or Public. */
 export type ResolvedTrust = typeof TrustMode.Fleet | typeof TrustMode.Public;
 
@@ -1543,6 +1580,13 @@ export interface RaTlsClientOptions {
    */
   keyExchangeGroups?: string;
   /**
+   * Which TLS key exchange the connection accepts (default Prefer); see
+   * KeyExchange. RequireHybrid cannot be combined with a keyExchangeGroups
+   * list other than "X25519MLKEM768". It covers this connection only:
+   * requests to the attestation servers use their own TLS.
+   */
+  keyExchange?: KeyExchange;
+  /**
    * TLS SNI, so the enclave serves the per-workload certificate with the
    * workload OIDs. Also the Host header of the attest request.
    */
@@ -1580,6 +1624,7 @@ export class RaTlsClient {
   private resolvedTrust?: ResolvedTrust;
   private lastPolicy?: VerificationPolicy;
   private pending: Buffer = Buffer.alloc(0);
+  private keyExchange: KeyExchange;
 
   constructor(host: string, port = 443, opts: RaTlsClientOptions = {}) {
     this.host = host;
@@ -1591,6 +1636,17 @@ export class RaTlsClient {
     if (opts.context !== undefined && opts.context.length !== CONTEXT_LEN) {
       throw new Error(`ratls: options.context must be ${CONTEXT_LEN} bytes`);
     }
+    const keyExchange = opts.keyExchange ?? KeyExchange.Prefer;
+    if (!(Object.values(KeyExchange) as string[]).includes(keyExchange)) throw new Error(`ratls: unknown key exchange "${String(keyExchange)}"`);
+    if (keyExchange === KeyExchange.RequireHybrid) {
+      if (opts.keyExchangeGroups !== undefined && opts.keyExchangeGroups !== HYBRID_KEY_EXCHANGE_GROUP) {
+        throw new Error(`ratls: keyExchange "require_hybrid" cannot be combined with keyExchangeGroups "${opts.keyExchangeGroups}"`);
+      }
+      if (!runtimeHasHybridGroup()) {
+        throw new Error(`ratls: keyExchange "require_hybrid" needs Node built with OpenSSL 3.5 or later, which has X25519MLKEM768; this Node has OpenSSL ${process.versions.openssl}`);
+      }
+    }
+    this.keyExchange = keyExchange;
     const trust = opts.trust ?? TrustMode.Auto;
     if (!(Object.values(TrustMode) as string[]).includes(trust)) throw new Error(`ratls: unknown trust mode "${String(trust)}"`);
     if (trust === TrustMode.Public) {
@@ -1637,6 +1693,8 @@ export class RaTlsClient {
     if (!publicOnly) options.checkServerIdentity = () => undefined;
     if (this.opts.serverName) options.servername = this.opts.serverName;
     if (this.opts.keyExchangeGroups) options.ecdhCurve = this.opts.keyExchangeGroups;
+    const requireHybrid = this.keyExchange === KeyExchange.RequireHybrid;
+    if (requireHybrid) options.ecdhCurve = HYBRID_KEY_EXCHANGE_GROUP;
     if (this.opts.clientCert) {
       options.cert = this.opts.clientCert.cert;
       options.key = this.opts.clientCert.key;
@@ -1646,7 +1704,13 @@ export class RaTlsClient {
     }
 
     const sock = await new Promise<tls.TLSSocket>((resolve, reject) => {
-      const onError = (e: Error) => reject(new Error(`TLS connect: ${e.message}`));
+      // With the hybrid group offered alone, a handshake_failure alert means
+      // the server has no group in common.
+      const onError = (e: Error & { code?: string }) => reject(
+        requireHybrid && (e.code === "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE" || /alert handshake failure/i.test(e.message))
+          ? new ClassicalKeyExchangeError(`the server refused a handshake that offered only X25519MLKEM768 (${e.message})`)
+          : new Error(`TLS connect: ${e.message}`),
+      );
       const onTimeout = () => { s.destroy(); reject(new Error(`TLS connect: timeout after ${this.timeout} ms`)); };
       const s = tls.connect(options, () => { s.off("error", onError); s.off("timeout", onTimeout); resolve(s); });
       s.once("error", onError);
@@ -1656,6 +1720,14 @@ export class RaTlsClient {
     sock.on("error", () => { /* surfaced by the pending read, if any */ });
     this.sock = sock;
     this.peerChain = peerChainOf(sock);
+    // A second guard after the handshake. Node before 24.22 names no group
+    // for the hybrid one (empty); the offer of X25519MLKEM768 alone is then
+    // what holds.
+    const group = this.keyExchangeGroup;
+    if (requireHybrid && group !== "" && group !== HYBRID_KEY_EXCHANGE_GROUP) {
+      this.close();
+      throw new ClassicalKeyExchangeError(`negotiated ${group}`);
+    }
 
     try {
       this.resolvedTrust = publicOnly ? TrustMode.Public : this.verifyTrust(anchors, fleetOnly);
