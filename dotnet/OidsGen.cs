@@ -58,8 +58,12 @@ namespace Privasys.RaTls
         public const string WorkloadStatementPqKeyHash = "1.3.6.1.4.1.65230.5.4.4";
         /// <summary>Model Digest (1.3.6.1.4.1.65230.5.4.5): app-defined (SDK set-attestation-extension), 32 bytes.</summary>
         public const string WorkloadModelDigest = "1.3.6.1.4.1.65230.5.4.5";
+        /// <summary>Reserved (1.3.6.1.4.1.65230.5.4.6): reserved, never assigned: used in old history and in runtime test fixtures. Reserved, never emitted.</summary>
+        public const string WorkloadAppSlot6Reserved = "1.3.6.1.4.1.65230.5.4.6";
         /// <summary>Tools Digest (1.3.6.1.4.1.65230.5.4.7): app-defined (SDK set-attestation-extension), 32 bytes.</summary>
         public const string WorkloadToolsDigest = "1.3.6.1.4.1.65230.5.4.7";
+        /// <summary>Reserved (1.3.6.1.4.1.65230.5.4.8): reserved, never assigned: used in old history. Reserved, never emitted.</summary>
+        public const string WorkloadAppSlot8Reserved = "1.3.6.1.4.1.65230.5.4.8";
         /// <summary>Policy Digest (1.3.6.1.4.1.65230.5.4.9): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document.</summary>
         public const string WorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9";
         /// <summary>Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.</summary>
@@ -123,7 +127,9 @@ namespace Privasys.RaTls
             ["1.3.6.1.4.1.65230.5.4.3"] = "Statement Signing Key Hash",
             ["1.3.6.1.4.1.65230.5.4.4"] = "Post-Quantum Statement Signing Key Hash",
             ["1.3.6.1.4.1.65230.5.4.5"] = "Model Digest",
+            ["1.3.6.1.4.1.65230.5.4.6"] = "Reserved",
             ["1.3.6.1.4.1.65230.5.4.7"] = "Tools Digest",
+            ["1.3.6.1.4.1.65230.5.4.8"] = "Reserved",
             ["1.3.6.1.4.1.65230.5.4.9"] = "Policy Digest",
             ["1.3.6.1.4.1.65230.5.4.10"] = "Platform Clock Key Hash",
             ["1.3.6.1.4.1.65230.6.1"] = "Workload Key Source",

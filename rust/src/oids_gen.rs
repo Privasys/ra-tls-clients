@@ -61,8 +61,12 @@ pub const OID_WORKLOAD_STATEMENT_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.3";
 pub const OID_WORKLOAD_STATEMENT_PQ_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.4";
 /// Model Digest (1.3.6.1.4.1.65230.5.4.5): app-defined (SDK set-attestation-extension), 32 bytes.
 pub const OID_WORKLOAD_MODEL_DIGEST: &str = "1.3.6.1.4.1.65230.5.4.5";
+/// Reserved (1.3.6.1.4.1.65230.5.4.6): reserved, never assigned: used in old history and in runtime test fixtures. Reserved, never emitted.
+pub const OID_WORKLOAD_APP_SLOT_6_RESERVED: &str = "1.3.6.1.4.1.65230.5.4.6";
 /// Tools Digest (1.3.6.1.4.1.65230.5.4.7): app-defined (SDK set-attestation-extension), 32 bytes.
 pub const OID_WORKLOAD_TOOLS_DIGEST: &str = "1.3.6.1.4.1.65230.5.4.7";
+/// Reserved (1.3.6.1.4.1.65230.5.4.8): reserved, never assigned: used in old history. Reserved, never emitted.
+pub const OID_WORKLOAD_APP_SLOT_8_RESERVED: &str = "1.3.6.1.4.1.65230.5.4.8";
 /// Policy Digest (1.3.6.1.4.1.65230.5.4.9): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document.
 pub const OID_WORKLOAD_POLICY_DIGEST: &str = "1.3.6.1.4.1.65230.5.4.9";
 /// Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
@@ -142,7 +146,9 @@ pub const ALL_OIDS: &[OidEntry] = &[
     OidEntry { oid: OID_WORKLOAD_STATEMENT_KEY_HASH, name: "WORKLOAD_STATEMENT_KEY_HASH", label: "Statement Signing Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_STATEMENT_PQ_KEY_HASH, name: "WORKLOAD_STATEMENT_PQ_KEY_HASH", label: "Post-Quantum Statement Signing Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_MODEL_DIGEST, name: "WORKLOAD_MODEL_DIGEST", label: "Model Digest", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_APP_SLOT_6_RESERVED, name: "WORKLOAD_APP_SLOT_6_RESERVED", label: "Reserved", category: "workload-configuration", reserved: true, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_TOOLS_DIGEST, name: "WORKLOAD_TOOLS_DIGEST", label: "Tools Digest", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_APP_SLOT_8_RESERVED, name: "WORKLOAD_APP_SLOT_8_RESERVED", label: "Reserved", category: "workload-configuration", reserved: true, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_POLICY_DIGEST, name: "WORKLOAD_POLICY_DIGEST", label: "Policy Digest", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_PLATFORM_CLOCK_KEY_HASH, name: "PLATFORM_CLOCK_KEY_HASH", label: "Platform Clock Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_KEY_SOURCE, name: "WORKLOAD_KEY_SOURCE", label: "Workload Key Source", category: "workload-keys-state", reserved: false, app_defined: false },
@@ -182,7 +188,9 @@ pub fn oid_label(oid: &str) -> String {
         "1.3.6.1.4.1.65230.5.4.3" => "Statement Signing Key Hash".to_string(),
         "1.3.6.1.4.1.65230.5.4.4" => "Post-Quantum Statement Signing Key Hash".to_string(),
         "1.3.6.1.4.1.65230.5.4.5" => "Model Digest".to_string(),
+        "1.3.6.1.4.1.65230.5.4.6" => "Reserved".to_string(),
         "1.3.6.1.4.1.65230.5.4.7" => "Tools Digest".to_string(),
+        "1.3.6.1.4.1.65230.5.4.8" => "Reserved".to_string(),
         "1.3.6.1.4.1.65230.5.4.9" => "Policy Digest".to_string(),
         "1.3.6.1.4.1.65230.5.4.10" => "Platform Clock Key Hash".to_string(),
         "1.3.6.1.4.1.65230.6.1" => "Workload Key Source".to_string(),

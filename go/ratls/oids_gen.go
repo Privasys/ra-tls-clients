@@ -74,8 +74,12 @@ const (
 	OidWorkloadStatementPqKeyHash = "1.3.6.1.4.1.65230.5.4.4"
 	// OidWorkloadModelDigest is Model Digest (1.3.6.1.4.1.65230.5.4.5): app-defined (SDK set-attestation-extension), 32 bytes.
 	OidWorkloadModelDigest = "1.3.6.1.4.1.65230.5.4.5"
+	// OidWorkloadAppSlot6Reserved is Reserved (1.3.6.1.4.1.65230.5.4.6): reserved, never assigned: used in old history and in runtime test fixtures. Reserved, never emitted.
+	OidWorkloadAppSlot6Reserved = "1.3.6.1.4.1.65230.5.4.6"
 	// OidWorkloadToolsDigest is Tools Digest (1.3.6.1.4.1.65230.5.4.7): app-defined (SDK set-attestation-extension), 32 bytes.
 	OidWorkloadToolsDigest = "1.3.6.1.4.1.65230.5.4.7"
+	// OidWorkloadAppSlot8Reserved is Reserved (1.3.6.1.4.1.65230.5.4.8): reserved, never assigned: used in old history. Reserved, never emitted.
+	OidWorkloadAppSlot8Reserved = "1.3.6.1.4.1.65230.5.4.8"
 	// OidWorkloadPolicyDigest is Policy Digest (1.3.6.1.4.1.65230.5.4.9): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document.
 	OidWorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9"
 	// OidPlatformClockKeyHash is Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
@@ -153,7 +157,9 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadStatementKeyHash, Name: "WORKLOAD_STATEMENT_KEY_HASH", Label: "Statement Signing Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadStatementPqKeyHash, Name: "WORKLOAD_STATEMENT_PQ_KEY_HASH", Label: "Post-Quantum Statement Signing Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadModelDigest, Name: "WORKLOAD_MODEL_DIGEST", Label: "Model Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadAppSlot6Reserved, Name: "WORKLOAD_APP_SLOT_6_RESERVED", Label: "Reserved", Category: "workload-configuration", Reserved: true, AppDefined: true},
 	{OID: OidWorkloadToolsDigest, Name: "WORKLOAD_TOOLS_DIGEST", Label: "Tools Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadAppSlot8Reserved, Name: "WORKLOAD_APP_SLOT_8_RESERVED", Label: "Reserved", Category: "workload-configuration", Reserved: true, AppDefined: true},
 	{OID: OidWorkloadPolicyDigest, Name: "WORKLOAD_POLICY_DIGEST", Label: "Policy Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidPlatformClockKeyHash, Name: "PLATFORM_CLOCK_KEY_HASH", Label: "Platform Clock Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadKeySource, Name: "WORKLOAD_KEY_SOURCE", Label: "Workload Key Source", Category: "workload-keys-state", Reserved: false, AppDefined: false},
@@ -217,8 +223,12 @@ func OidLabel(oid string) string {
 		return "Post-Quantum Statement Signing Key Hash"
 	case "1.3.6.1.4.1.65230.5.4.5":
 		return "Model Digest"
+	case "1.3.6.1.4.1.65230.5.4.6":
+		return "Reserved"
 	case "1.3.6.1.4.1.65230.5.4.7":
 		return "Tools Digest"
+	case "1.3.6.1.4.1.65230.5.4.8":
+		return "Reserved"
 	case "1.3.6.1.4.1.65230.5.4.9":
 		return "Policy Digest"
 	case "1.3.6.1.4.1.65230.5.4.10":
