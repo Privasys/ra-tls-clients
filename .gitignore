@@ -26,3 +26,5 @@ Thumbs.db
 *.key
 *.csr
 *key.json
+# Dependencies (installed by npm ci from the lock file)
+node_modules/
