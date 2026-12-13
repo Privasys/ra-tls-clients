@@ -350,6 +350,9 @@ func MatchDependency(peer CertInfo, tee TeeType, entry DependencyEntry) error {
 	if !matched {
 		return fmt.Errorf("dependency %s: peer matches no pinned measurement (fail closed): %v", entry.AppID, lastErr)
 	}
+	if err := refuseDebug(tee, peer.Quote.Raw); err != nil {
+		return fmt.Errorf("dependency %s: %w", entry.AppID, err)
+	}
 
 	if err := verifyExpectedOids(peer.CustomOids, entry.RequiredOids); err != nil {
 		return fmt.Errorf("dependency %s: %w", entry.AppID, err)

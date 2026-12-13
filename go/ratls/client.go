@@ -45,24 +45,28 @@ import (
 
 // SGX DCAP Quote v3: QuoteHeader(48) + ReportBody(384).
 const (
-	SGXQuoteMinSize       = 432
-	SGXQuoteMRENCLAVEOff  = 112
-	SGXQuoteMRENCLAVEEnd  = 144
-	SGXQuoteMRSIGNEROff   = 176
-	SGXQuoteMRSIGNEREnd   = 208
-	SGXQuoteReportDataOff = 368
-	SGXQuoteReportDataEnd = 432
+	SGXQuoteMinSize = 432
+	// ATTRIBUTES.FLAGS (report body + 48, little-endian uint64); bit 1 is DEBUG.
+	SGXQuoteAttributesFlagsOff = 96
+	SGXQuoteMRENCLAVEOff       = 112
+	SGXQuoteMRENCLAVEEnd       = 144
+	SGXQuoteMRSIGNEROff        = 176
+	SGXQuoteMRSIGNEREnd        = 208
+	SGXQuoteReportDataOff      = 368
+	SGXQuoteReportDataEnd      = 432
 )
 
 // SGX raw Report (sgx_create_report): no QuoteHeader, just ReportBody(432).
 const (
-	SGXReportSize          = 432
-	SGXReportMRENCLAVEOff  = 64
-	SGXReportMRENCLAVEEnd  = 96
-	SGXReportMRSIGNEROff   = 128
-	SGXReportMRSIGNEREnd   = 160
-	SGXReportReportDataOff = 320
-	SGXReportReportDataEnd = 384
+	SGXReportSize = 432
+	// ATTRIBUTES.FLAGS (little-endian uint64); bit 1 is DEBUG.
+	SGXReportAttributesFlagsOff = 48
+	SGXReportMRENCLAVEOff       = 64
+	SGXReportMRENCLAVEEnd       = 96
+	SGXReportMRSIGNEROff        = 128
+	SGXReportMRSIGNEREnd        = 160
+	SGXReportReportDataOff      = 320
+	SGXReportReportDataEnd      = 384
 )
 
 // SgxQuoteFormat identifies the format of an SGX attestation blob.
@@ -113,15 +117,17 @@ func sgxOffsets(format SgxQuoteFormat) (mreOff, mreEnd, mrsOff, mrsEnd, rdOff, r
 // registers) sit at 424 and 472; MRTD alone (the TD firmware) does not identify
 // the guest build, so a full identity is MRTD + RTMR1 + RTMR2.
 const (
-	TDXQuoteMinSize       = 632
-	TDXQuoteMRTDOff       = 184
-	TDXQuoteMRTDEnd       = 232
-	TDXQuoteRTMR1Off      = 424
-	TDXQuoteRTMR1End      = 472
-	TDXQuoteRTMR2Off      = 472
-	TDXQuoteRTMR2End      = 520
-	TDXQuoteReportDataOff = 568
-	TDXQuoteReportDataEnd = 632
+	TDXQuoteMinSize = 632
+	// TDATTRIBUTES (report body + 120, little-endian uint64); bit 0 is DEBUG.
+	TDXQuoteTDAttributesOff = 168
+	TDXQuoteMRTDOff         = 184
+	TDXQuoteMRTDEnd         = 232
+	TDXQuoteRTMR1Off        = 424
+	TDXQuoteRTMR1End        = 472
+	TDXQuoteRTMR2Off        = 472
+	TDXQuoteRTMR2End        = 520
+	TDXQuoteReportDataOff   = 568
+	TDXQuoteReportDataEnd   = 632
 )
 
 // AMD SEV-SNP Attestation Report (raw report from /dev/sev-guest).
@@ -592,6 +598,9 @@ func VerifyEvidence(cert *x509.Certificate, ev *Evidence, policy *VerificationPo
 	if err := verifyMeasurements(ev.Quote, policy); err != nil {
 		return info, err
 	}
+	if err := refuseDebug(policy.TEE, ev.Quote); err != nil {
+		return info, err
+	}
 
 	// 3. report_data: predicted from the leaf and the evidence.
 	spki, err := spkiDEROf(cert)
@@ -654,6 +663,36 @@ func verifyImageProfile(oidExts []OidExtension, policy *VerificationPolicy) erro
 			return fmt.Errorf("server runs a %q image (OID %s): debug/dev images are rejected unless VerificationPolicy.AllowDebugImages is set", profile, OidImageProfile)
 		}
 		return nil
+	}
+	return nil
+}
+
+// refuseDebug refuses evidence from a debug enclave or TD: a debug launch of a
+// published build has the same measurement, and its host can read its memory.
+// SGX: the report's ATTRIBUTES.FLAGS DEBUG bit (bit 1); TDX: TDATTRIBUTES DEBUG
+// (bit 0). Evidence too short to carry the field is refused too. The
+// attestation server refuses debug quotes as well; this is the client's own
+// check of what it can see.
+func refuseDebug(tee TeeType, raw []byte) error {
+	var off int
+	var bit uint
+	var what string
+	switch tee {
+	case TeeTypeSGX:
+		off, bit, what = SGXReportAttributesFlagsOff, 1, "a debug SGX enclave (ATTRIBUTES.FLAGS DEBUG)"
+		if DetectSgxFormat(raw) == SgxFormatDcapV3 {
+			off = SGXQuoteAttributesFlagsOff
+		}
+	case TeeTypeTDX:
+		off, bit, what = TDXQuoteTDAttributesOff, 0, "a debug TD (TDATTRIBUTES DEBUG)"
+	default:
+		return nil
+	}
+	if len(raw) < off+8 {
+		return errors.New("evidence too small to carry its attributes")
+	}
+	if binary.LittleEndian.Uint64(raw[off:off+8])&(1<<bit) != 0 {
+		return fmt.Errorf("the evidence comes from %s: refused", what)
 	}
 	return nil
 }
