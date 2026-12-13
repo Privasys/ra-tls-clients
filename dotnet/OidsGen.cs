@@ -32,6 +32,16 @@ namespace Privasys.RaTls
         public const string CombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4";
         /// <summary>Identity Provider Hash (1.3.6.1.4.1.65230.2.5): 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline).</summary>
         public const string IdpHash = "1.3.6.1.4.1.65230.2.5";
+        /// <summary>Retired (1.3.6.1.4.1.65230.2.6): retired, never reused: v1 Data Encryption Key Origin. Reserved, never emitted.</summary>
+        public const string PlatformConfigSlot6Retired = "1.3.6.1.4.1.65230.2.6";
+        /// <summary>Retired (1.3.6.1.4.1.65230.2.7): retired, never reused: v1 Attestation Servers Hash. Reserved, never emitted.</summary>
+        public const string PlatformConfigSlot7Retired = "1.3.6.1.4.1.65230.2.7";
+        /// <summary>Retired (1.3.6.1.4.1.65230.2.8): retired, never reused: v1 Image Profile. Reserved, never emitted.</summary>
+        public const string PlatformConfigSlot8Retired = "1.3.6.1.4.1.65230.2.8";
+        /// <summary>Retired (1.3.6.1.4.1.65230.2.9): retired, never reused: v1 channel-binding marker. Reserved, never emitted.</summary>
+        public const string PlatformConfigSlot9Retired = "1.3.6.1.4.1.65230.2.9";
+        /// <summary>FIDO2 Relying Party Hash (1.3.6.1.4.1.65230.2.10): 32 bytes, SHA-256 of the UTF-8 relying-party id the build uses for FIDO2; absent when the build has no FIDO2 module.</summary>
+        public const string Fido2RpHash = "1.3.6.1.4.1.65230.2.10";
         /// <summary>Data Encryption Key Origin (1.3.6.1.4.1.65230.3.1): UTF-8 string, "byok:<fingerprint>" or "generated".</summary>
         public const string DEKOrigin = "1.3.6.1.4.1.65230.3.1";
         /// <summary>Authenticated State Root (1.3.6.1.4.1.65230.3.2): 40 bytes, 32-byte Merkle root followed by a big-endian u64 version.</summary>
@@ -116,6 +126,11 @@ namespace Privasys.RaTls
             ["1.3.6.1.4.1.65230.2.3"] = "Attestation Servers Hash",
             ["1.3.6.1.4.1.65230.2.4"] = "Combined Workloads Hash",
             ["1.3.6.1.4.1.65230.2.5"] = "Identity Provider Hash",
+            ["1.3.6.1.4.1.65230.2.6"] = "Retired",
+            ["1.3.6.1.4.1.65230.2.7"] = "Retired",
+            ["1.3.6.1.4.1.65230.2.8"] = "Retired",
+            ["1.3.6.1.4.1.65230.2.9"] = "Retired",
+            ["1.3.6.1.4.1.65230.2.10"] = "FIDO2 Relying Party Hash",
             ["1.3.6.1.4.1.65230.3.1"] = "Data Encryption Key Origin",
             ["1.3.6.1.4.1.65230.3.2"] = "Authenticated State Root",
             ["1.3.6.1.4.1.65230.4.1"] = "Workload App ID",

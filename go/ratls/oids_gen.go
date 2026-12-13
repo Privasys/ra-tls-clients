@@ -36,6 +36,16 @@ const (
 	OidCombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4"
 	// OidIdpHash is Identity Provider Hash (1.3.6.1.4.1.65230.2.5): 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline).
 	OidIdpHash = "1.3.6.1.4.1.65230.2.5"
+	// OidPlatformConfigSlot6Retired is Retired (1.3.6.1.4.1.65230.2.6): retired, never reused: v1 Data Encryption Key Origin. Reserved, never emitted.
+	OidPlatformConfigSlot6Retired = "1.3.6.1.4.1.65230.2.6"
+	// OidPlatformConfigSlot7Retired is Retired (1.3.6.1.4.1.65230.2.7): retired, never reused: v1 Attestation Servers Hash. Reserved, never emitted.
+	OidPlatformConfigSlot7Retired = "1.3.6.1.4.1.65230.2.7"
+	// OidPlatformConfigSlot8Retired is Retired (1.3.6.1.4.1.65230.2.8): retired, never reused: v1 Image Profile. Reserved, never emitted.
+	OidPlatformConfigSlot8Retired = "1.3.6.1.4.1.65230.2.8"
+	// OidPlatformConfigSlot9Retired is Retired (1.3.6.1.4.1.65230.2.9): retired, never reused: v1 channel-binding marker. Reserved, never emitted.
+	OidPlatformConfigSlot9Retired = "1.3.6.1.4.1.65230.2.9"
+	// OidFido2RpHash is FIDO2 Relying Party Hash (1.3.6.1.4.1.65230.2.10): 32 bytes, SHA-256 of the UTF-8 relying-party id the build uses for FIDO2; absent when the build has no FIDO2 module.
+	OidFido2RpHash = "1.3.6.1.4.1.65230.2.10"
 )
 
 // Arc 3, Platform keys and state: Key origin and authenticated state of the platform.
@@ -146,6 +156,11 @@ var AllOids = []OidEntry{
 	{OID: OidAttestationServersHash, Name: "ATTESTATION_SERVERS_HASH", Label: "Attestation Servers Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidCombinedWorkloadsHash, Name: "COMBINED_WORKLOADS_HASH", Label: "Combined Workloads Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidIdpHash, Name: "IDP_HASH", Label: "Identity Provider Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
+	{OID: OidPlatformConfigSlot6Retired, Name: "PLATFORM_CONFIG_SLOT_6_RETIRED", Label: "Retired", Category: "platform-configuration", Reserved: true, AppDefined: false},
+	{OID: OidPlatformConfigSlot7Retired, Name: "PLATFORM_CONFIG_SLOT_7_RETIRED", Label: "Retired", Category: "platform-configuration", Reserved: true, AppDefined: false},
+	{OID: OidPlatformConfigSlot8Retired, Name: "PLATFORM_CONFIG_SLOT_8_RETIRED", Label: "Retired", Category: "platform-configuration", Reserved: true, AppDefined: false},
+	{OID: OidPlatformConfigSlot9Retired, Name: "PLATFORM_CONFIG_SLOT_9_RETIRED", Label: "Retired", Category: "platform-configuration", Reserved: true, AppDefined: false},
+	{OID: OidFido2RpHash, Name: "FIDO2_RP_HASH", Label: "FIDO2 Relying Party Hash", Category: "platform-configuration", Reserved: false, AppDefined: false},
 	{OID: OidDEKOrigin, Name: "DEK_ORIGIN", Label: "Data Encryption Key Origin", Category: "platform-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidAuthenticatedStateRoot, Name: "AUTHENTICATED_STATE_ROOT", Label: "Authenticated State Root", Category: "platform-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadAppID, Name: "WORKLOAD_APP_ID", Label: "Workload App ID", Category: "workload-identity", Reserved: false, AppDefined: false},
@@ -200,6 +215,16 @@ func OidLabel(oid string) string {
 		return "Combined Workloads Hash"
 	case "1.3.6.1.4.1.65230.2.5":
 		return "Identity Provider Hash"
+	case "1.3.6.1.4.1.65230.2.6":
+		return "Retired"
+	case "1.3.6.1.4.1.65230.2.7":
+		return "Retired"
+	case "1.3.6.1.4.1.65230.2.8":
+		return "Retired"
+	case "1.3.6.1.4.1.65230.2.9":
+		return "Retired"
+	case "1.3.6.1.4.1.65230.2.10":
+		return "FIDO2 Relying Party Hash"
 	case "1.3.6.1.4.1.65230.3.1":
 		return "Data Encryption Key Origin"
 	case "1.3.6.1.4.1.65230.3.2":

@@ -26,6 +26,11 @@ Operator-chosen inputs of the platform.
 | `2.3` | `ATTESTATION_SERVERS_HASH` | Attestation Servers Hash | 32 bytes, SHA-256 of the sorted attestation server URL list | yes | yes | 2.7 |
 | `2.4` | `COMBINED_WORKLOADS_HASH` | Combined Workloads Hash | 32 bytes, SHA-256 over the loaded workload set | yes | yes | 2.5 |
 | `2.5` | `IDP_HASH` | Identity Provider Hash | 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline) | yes | no | new |
+| `2.6` | `PLATFORM_CONFIG_SLOT_6_RETIRED` | Retired | retired, never reused: v1 Data Encryption Key Origin | no | no | new |
+| `2.7` | `PLATFORM_CONFIG_SLOT_7_RETIRED` | Retired | retired, never reused: v1 Attestation Servers Hash | no | no | new |
+| `2.8` | `PLATFORM_CONFIG_SLOT_8_RETIRED` | Retired | retired, never reused: v1 Image Profile | no | no | new |
+| `2.9` | `PLATFORM_CONFIG_SLOT_9_RETIRED` | Retired | retired, never reused: v1 channel-binding marker | no | no | new |
+| `2.10` | `FIDO2_RP_HASH` | FIDO2 Relying Party Hash | 32 bytes, SHA-256 of the UTF-8 relying-party id the build uses for FIDO2; absent when the build has no FIDO2 module | yes | no | new |
 
 ## Arc 3, Platform keys and state
 
