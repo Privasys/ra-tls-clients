@@ -455,6 +455,90 @@ unsafe fn inspect_inner(
     to_c_string(&serde_json::to_string(&result).unwrap_or_default())
 }
 
+/// Verify an SGX DCAP quote that came without a connection (relayed by a
+/// server, say) with the attestation servers, exactly as `ratls_verify`
+/// does: Privasys's server with `attestation_server_token`, plus any
+/// `attestation_server` named, all of which must confirm; the same accepted
+/// statuses; no mock outside a `ratls_mock` build.
+///
+/// Request JSON:
+/// ```json
+/// {
+///   "tee": "sgx",
+///   "quote": "<base64url, padded or not>",
+///   "attestation_server_token": "device-attestation-token",
+///   "mrenclave": "optional 64 hex: refused unless it matches"
+/// }
+/// ```
+///
+/// Returns `{ "valid": true, "tee_type": "sgx", "status": "...",
+/// "mrenclave": "<hex>", "report_data": "<hex>", "advisory_ids": [...],
+/// "verifications": [{ "url", "status", "tcb_status" }] }` or the typed
+/// error of `ratls_verify` (`config`, `device_unattested`, `quote_invalid`,
+/// `as_unreachable`, `as_rejected`). The servers judge the quote's signature
+/// chain and TCB only: what its `report_data` binds is the caller's to
+/// check. Free the string with `ratls_free_string()`.
+///
+/// # Safety
+/// `request_json` is a NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn ratls_verify_quote(request_json: *const c_char) -> *mut c_char {
+    let req = match read_c_str(request_json) {
+        Ok(s) => s,
+        Err(e) => return json_error_kind(e, "config"),
+    };
+    match verify_quote_inner(&req) {
+        Ok(v) => to_c_string(&v.to_string()),
+        Err((e, kind)) => json_error_kind(&e, kind),
+    }
+}
+
+/// The relayed quote of a `ratls_verify_quote` request: base64url, with or
+/// without padding.
+fn decode_quote(req: &str) -> Result<Vec<u8>, String> {
+    use base64::engine::{
+        general_purpose::GeneralPurpose, DecodePaddingMode, GeneralPurposeConfig,
+    };
+    use base64::{alphabet, Engine as _};
+    #[derive(serde::Deserialize)]
+    struct Q {
+        #[serde(default)]
+        quote: Option<String>,
+    }
+    let q: Q = serde_json::from_str(req).map_err(|e| format!("invalid JSON: {e}"))?;
+    let quote = q.quote.filter(|s| !s.is_empty()).ok_or("no quote")?;
+    let engine = GeneralPurpose::new(
+        &alphabet::URL_SAFE,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    engine
+        .decode(quote.trim())
+        .map_err(|e| format!("quote is not base64url: {e}"))
+}
+
+fn verify_quote_inner(req: &str) -> Result<serde_json::Value, (String, &'static str)> {
+    let quote = decode_quote(req).map_err(|e| (e, "config"))?;
+    let (policy, _) = parse_policy_json(req).map_err(|e| (e, "config"))?;
+    // No connection, so no attestation mode: only the token is checked.
+    check_verify(&policy, AttestationMode::Challenge)?;
+    let v =
+        ratls_client::verify_quote(&quote, &policy).map_err(|e| (e.message, e.kind.as_str()))?;
+    let first = v.verdicts.first().map(|s| &s.result);
+    Ok(serde_json::json!({
+        "valid": true,
+        "tee_type": "sgx",
+        "status": first.map(|r| r.status.to_string()),
+        "mrenclave": hex::encode(v.mr_enclave),
+        "report_data": hex::encode(&v.report_data),
+        "advisory_ids": first.map(|r| r.advisory_ids.clone()).unwrap_or_default(),
+        "verifications": v.verdicts.iter().map(|s| serde_json::json!({
+            "url": s.url,
+            "status": s.result.status.to_string(),
+            "tcb_status": s.result.tcb_status,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
 /// Connect to an enclave, verify its RA-TLS certificate against a policy,
 /// and return verified attestation details.
 ///
@@ -1596,5 +1680,93 @@ mod key_exchange_ffi {
         assert!(parse_key_exchange(r#"{"key_exchange":"require"}"#).is_err());
         let io = std::io::Error::new(std::io::ErrorKind::Other, "refused");
         assert_eq!(connect_kind(&io), "connection");
+    }
+}
+
+#[cfg(test)]
+mod verify_quote_ffi {
+    //! ratls_verify_quote: its refusals, all decided before any attestation
+    //! server is asked (the servers' verdicts are tested in the library).
+    use super::*;
+    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    use std::ffi::{CStr, CString};
+
+    fn call(req: &str) -> serde_json::Value {
+        let c = CString::new(req).unwrap();
+        unsafe {
+            let out = ratls_verify_quote(c.as_ptr());
+            let v = serde_json::from_str(CStr::from_ptr(out).to_str().unwrap()).unwrap();
+            ratls_free_string(out);
+            v
+        }
+    }
+
+    /// An SGX DCAP v3 quote shape with MRENCLAVE 0x11...
+    fn quote() -> Vec<u8> {
+        let mut q = vec![0u8; 1024];
+        q[0] = 3;
+        q[ratls_client::sgx_quote::MRENCLAVE].fill(0x11);
+        q
+    }
+
+    fn req(quote: &[u8], extra: &str) -> String {
+        format!(
+            r#"{{"tee":"sgx","quote":"{}"{extra}}}"#,
+            URL_SAFE_NO_PAD.encode(quote)
+        )
+    }
+
+    const TOKEN: &str = r#","attestation_server_token":"t""#;
+
+    #[test]
+    fn padded_and_unpadded_base64url_decode_alike() {
+        let q: Vec<u8> = (0u8..=255).collect();
+        for enc in [URL_SAFE.encode(&q), URL_SAFE_NO_PAD.encode(&q)] {
+            let got = decode_quote(&format!(r#"{{"quote":"{enc}"}}"#)).unwrap();
+            assert_eq!(got, q);
+        }
+        assert!(
+            decode_quote(r#"{"quote":"a+b/"}"#).is_err(),
+            "standard base64 accepted"
+        );
+    }
+
+    #[test]
+    fn refusals_are_typed() {
+        let mut raw_report = quote();
+        raw_report[0] = 0;
+        let tdx_policy = format!(
+            r#"{{"tee":"tdx","quote":"{}"{TOKEN}}}"#,
+            URL_SAFE_NO_PAD.encode(quote())
+        );
+        let cases = [
+            ("not json".to_string(), "config"),
+            (format!(r#"{{"tee":"sgx"{TOKEN}}}"#), "config"),
+            (
+                r#"{"tee":"sgx","quote":"a+b/","attestation_server_token":"t"}"#.into(),
+                "config",
+            ),
+            (tdx_policy, "config"),
+            (req(&quote(), ""), "device_unattested"),
+            (
+                req(&quote(), r#","attestation_server_token":"  ""#),
+                "device_unattested",
+            ),
+            (req(b"MOCK_QUOTE:x", TOKEN), "quote_invalid"),
+            (req(&raw_report, TOKEN), "quote_invalid"),
+            (
+                req(
+                    &quote(),
+                    &format!(r#"{TOKEN},"mrenclave":"{}""#, "33".repeat(32)),
+                ),
+                "quote_invalid",
+            ),
+        ];
+        for (r, kind) in cases {
+            let v = call(&r);
+            assert_eq!(v["kind"], kind, "{r}: {v}");
+            assert!(v.get("valid").is_none(), "{r}: {v}");
+        }
     }
 }

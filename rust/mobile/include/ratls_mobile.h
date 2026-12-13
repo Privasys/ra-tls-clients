@@ -76,6 +76,31 @@ char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_pa
 char *ratls_verify(const char *host, uint16_t port, const char *ca_cert_path,
                    const char *policy_json);
 
+/// Verify an SGX DCAP quote that came without a connection (relayed by a server,
+/// say) with the attestation servers, exactly as ratls_verify does: Privasys's
+/// server with the device's token, plus any "attestation_server" named, all of
+/// which must confirm; the same accepted statuses; no mock outside a ratls_mock build.
+///
+/// @param request_json JSON (null-terminated):
+///   - "tee": "sgx"                                            (required; SGX only)
+///   - "quote": "base64url"                                    (required; padded or not; a
+///                                                              DCAP v3 quote)
+///   - "attestation_server_token": "device-attestation-token"  (required, as ratls_verify)
+///   - "attestation_server": "https://..."                     (optional, as ratls_verify)
+///   - "mrenclave": "hex64"                                    (optional: refused unless it
+///                                                              matches)
+/// @return JSON string — call ratls_free_string() when done.
+///
+/// The servers judge the quote's signature chain and TCB only: what its report_data
+/// binds is the caller's to check.
+///
+/// Success: { "valid": true, "tee_type": "sgx", "status": "OK", "mrenclave": "hex",
+///            "report_data": "hex", "advisory_ids": [...],
+///            "verifications": [{ "url", "status", "tcb_status" }] }
+/// Error:   { "error": "description", "kind": "config" | "device_unattested" |
+///            "quote_invalid" | "as_unreachable" | "as_rejected" }
+char *ratls_verify_quote(const char *request_json);
+
 /// Connect to an enclave via RA-TLS and perform an HTTP POST request.
 ///
 /// @param host         Hostname or IP (null-terminated UTF-8).
@@ -129,7 +154,7 @@ char *ratls_request_with(const char *method, const char *host, uint16_t port,
                          const char *ca_cert_path, const char *path, const char *body,
                          const char *headers_json, const char *options_json);
 
-/// Free a string previously returned by ratls_inspect, ratls_inspect_with,
+/// Free a string previously returned by ratls_inspect, ratls_inspect_with, ratls_verify_quote,
 /// ratls_verify, ratls_post, ratls_request, or ratls_request_with.
 void ratls_free_string(char *ptr);
 

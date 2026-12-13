@@ -1012,6 +1012,83 @@ pub fn verify_evidence_typed(
     Ok(info)
 }
 
+/// A standalone quote that the attestation servers confirmed.
+#[derive(Debug, Clone)]
+pub struct VerifiedQuote {
+    /// MRENCLAVE read from the quote.
+    pub mr_enclave: [u8; 32],
+    /// The quote's 64-byte `report_data`. Nothing here checks what it binds:
+    /// that is the caller's.
+    pub report_data: Vec<u8>,
+    /// Every server's verdict, in the order asked.
+    pub verdicts: Vec<ServerVerdict>,
+}
+
+/// Verify an SGX DCAP quote that came without a connection (relayed by a
+/// third party, say), with the attestation servers of `policy` exactly as an
+/// RA-TLS connection would: every server must confirm, with the policy's
+/// accepted statuses, TCB enforcement and platform allow-list, and no mock
+/// outside a `ratls_mock` build. A measurement the policy pins is checked.
+///
+/// The quote's signature chain and TCB are what the servers judge; who the
+/// quote speaks for is what its `report_data` binds, which the caller checks.
+/// Only `TeeType::Sgx` and a DCAP v3 quote are accepted here: a raw SGX
+/// report has no signature to verify.
+///
+/// Local refusals are [`VerifyErrorKind::QuoteInvalid`] (or `Config` for a
+/// policy that cannot be honoured); the servers' carry
+/// [`VerifyErrorKind::AsUnreachable`] / [`VerifyErrorKind::AsRejected`].
+pub fn verify_quote(
+    quote: &[u8],
+    policy: &VerificationPolicy,
+) -> Result<VerifiedQuote, VerifyError> {
+    verify_quote_roots(quote, policy, &webpki_roots_store())
+}
+
+/// [`verify_quote`] with the roots the attestation servers must chain to.
+fn verify_quote_roots(
+    quote: &[u8],
+    policy: &VerificationPolicy,
+    roots: &rustls::RootCertStore,
+) -> Result<VerifiedQuote, VerifyError> {
+    let bad = |m: String| VerifyError::new(VerifyErrorKind::QuoteInvalid, m);
+    if policy.tee != TeeType::Sgx {
+        return Err(VerifyError::new(
+            VerifyErrorKind::Config,
+            format!("verify_quote takes SGX quotes only, not {:?}", policy.tee),
+        ));
+    }
+    if policy.quote_verification.base.is_empty() && !policy.quote_verification.is_mock() {
+        return Err(quote_verification::no_server());
+    }
+    if quote.starts_with(b"MOCK_QUOTE:") {
+        return Err(bad("the quote is a MOCK quote".into()));
+    }
+    if detect_sgx_format(quote) != SgxQuoteFormat::DcapV3 || quote.len() < sgx_quote::MIN_SIZE {
+        return Err(bad("not an SGX DCAP v3 quote".into()));
+    }
+    // The header's TEE type: 0 is SGX (0x81 is TDX).
+    if quote[4..8] != [0, 0, 0, 0] {
+        return Err(bad("not an SGX DCAP v3 quote (header TEE type)".into()));
+    }
+    verify_measurements(quote, policy).map_err(bad)?;
+    let verdicts = quote_verification::verify_all(
+        &policy.quote_verification,
+        quote,
+        None,
+        &policy.allowed_platform_ids,
+        "sgx",
+        roots,
+    )?;
+    let mut mr_enclave = [0u8; 32];
+    mr_enclave.copy_from_slice(&quote[sgx_quote::MRENCLAVE]);
+    Ok(VerifiedQuote {
+        mr_enclave,
+        report_data: quote[sgx_quote::REPORT_DATA].to_vec(),
+        verdicts,
+    })
+}
+
 /// Reject non-production image profiles unless explicitly allowed.
 ///
 /// The Image Profile extension (OID 1.3.6.1.4.1.65230.1.2) carries the
@@ -4118,6 +4195,122 @@ mod attestation_server_transport {
         let mut qv = QuoteVerification::new(vec![server(a, None)]);
         qv.add_extra(server(1, None));
         assert!(all(&qv).is_err(), "an unreachable server verified");
+    }
+
+    /// An SGX DCAP v3 quote shape: version 3, TEE type 0, MRENCLAVE 0x11..,
+    /// report_data 0x22.. (no real signature: the test server judges it).
+    fn sgx_quote() -> Vec<u8> {
+        let mut q = vec![0u8; 1024];
+        q[0] = 3;
+        q[sgx_quote::MRENCLAVE].fill(0x11);
+        q[sgx_quote::REPORT_DATA].fill(0x22);
+        q
+    }
+
+    fn quote_policy(qv: QuoteVerification, mr_enclave: Option<[u8; 32]>) -> VerificationPolicy {
+        VerificationPolicy {
+            tee: TeeType::Sgx,
+            mr_enclave,
+            mr_signer: None,
+            mr_td: None,
+            measurement: None,
+            host_data: None,
+            expected_oids: Vec::new(),
+            quote_verification: qv,
+            allow_debug_images: false,
+            allowed_platform_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_relayed_quote_is_verified_by_every_server() {
+        let (a, ha) = serve(OK_ANSWER.to_string());
+        let (b, hb) = serve(OK_ANSWER.to_string());
+        let mut qv = QuoteVerification::new(vec![server(a, None)]);
+        qv.add_extra(server(b, None));
+        let v = verify_quote_roots(
+            &sgx_quote(),
+            &quote_policy(qv, Some([0x11; 32])),
+            &test_roots(),
+        )
+        .unwrap();
+        assert_eq!(v.mr_enclave, [0x11; 32]);
+        assert_eq!(v.report_data, vec![0x22; 64]);
+        assert_eq!(v.verdicts.len(), 2);
+        assert_eq!(
+            (ha.load(Ordering::SeqCst), hb.load(Ordering::SeqCst)),
+            (1, 1)
+        );
+
+        // One server refusing, or not answering, refuses the quote.
+        let (c, _) = serve(
+            "HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"status\":\"TCB_OUT_OF_DATE\"}  "
+                .to_string(),
+        );
+        for extra in [c, 1] {
+            let mut qv = QuoteVerification::new(vec![server(a, None)]);
+            qv.add_extra(server(extra, None));
+            let e = verify_quote_roots(&sgx_quote(), &quote_policy(qv, None), &test_roots())
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e.kind,
+                    VerifyErrorKind::AsRejected | VerifyErrorKind::AsUnreachable
+                ),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relayed_quote_is_refused_before_any_server_is_asked() {
+        let (a, hits) = serve(OK_ANSWER.to_string());
+        let qv = || QuoteVerification::new(vec![server(a, None)]);
+        let mut tdx = sgx_quote();
+        tdx[4] = 0x81;
+        let mut raw_report = sgx_quote();
+        raw_report[0] = 0;
+        let cases: Vec<(Vec<u8>, VerificationPolicy, VerifyErrorKind)> = vec![
+            (
+                b"MOCK_QUOTE:x".to_vec(),
+                quote_policy(qv(), None),
+                VerifyErrorKind::QuoteInvalid,
+            ),
+            (
+                raw_report,
+                quote_policy(qv(), None),
+                VerifyErrorKind::QuoteInvalid,
+            ),
+            (tdx, quote_policy(qv(), None), VerifyErrorKind::QuoteInvalid),
+            (
+                sgx_quote()[..400].to_vec(),
+                quote_policy(qv(), None),
+                VerifyErrorKind::QuoteInvalid,
+            ),
+            (
+                sgx_quote(),
+                quote_policy(qv(), Some([0x33; 32])),
+                VerifyErrorKind::QuoteInvalid,
+            ),
+            (
+                sgx_quote(),
+                VerificationPolicy {
+                    tee: TeeType::Tdx,
+                    ..quote_policy(qv(), None)
+                },
+                VerifyErrorKind::Config,
+            ),
+            (
+                sgx_quote(),
+                quote_policy(QuoteVerification::new(Vec::new()), None),
+                VerifyErrorKind::Config,
+            ),
+        ];
+        for (i, (quote, policy, kind)) in cases.into_iter().enumerate() {
+            let e = verify_quote_roots(&quote, &policy, &test_roots()).unwrap_err();
+            assert_eq!(e.kind, kind, "case {i}: {e:?}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a server was asked");
     }
 
     #[test]
