@@ -228,12 +228,17 @@ pub fn call_keystore(request: &str) -> Value {
             }
             "aes256gcm_key_new" => {
                 let alias = req["alias"].as_str().ok_or("alias required")?;
+                // The hex string is the hand-off to native custody; the key
+                // copy `new` returned is erased when it drops here.
                 let k = crate::aead::new(alias)?;
-                Ok(json!({ "alias": alias, "store_key": hex::encode(k) }))
+                Ok(json!({ "alias": alias, "store_key": hex::encode(k.bytes()) }))
             }
             "aes256gcm_key_restore" => {
                 let alias = req["alias"].as_str().ok_or("alias required")?;
-                crate::aead::restore(alias, &bytes(&req, "key")?)?;
+                let mut key = bytes(&req, "key")?;
+                let r = crate::aead::restore(alias, &key);
+                crate::aead::wipe(&mut key);
+                r?;
                 Ok(json!({ "alias": alias }))
             }
             "aes256gcm_key_delete" => {

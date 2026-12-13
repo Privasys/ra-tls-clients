@@ -55,7 +55,21 @@ impl Fail {
     }
 }
 
-struct Key([u8; KEY_LEN]);
+/// A key's bytes, erased when dropped. `new` hands one to the glue this way,
+/// so the only copy left after the hand-off is the one held here.
+pub struct Key([u8; KEY_LEN]);
+
+impl Key {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Erase buf (AWS-LC's OPENSSL_cleanse).
+pub fn wipe(buf: &mut [u8]) {
+    // SAFETY: a live buffer of buf.len() bytes.
+    unsafe { aws_lc_sys::OPENSSL_cleanse(buf.as_mut_ptr().cast(), buf.len()) }
+}
 
 impl Drop for Key {
     fn drop(&mut self) {
@@ -88,18 +102,18 @@ pub fn check_alias(alias: &str) -> Result<(), String> {
 /// A new key under alias, refused when one is already loaded there (the glue
 /// puts a stored key back with `restore` instead). Returns its bytes once, for
 /// the glue to keep in native custody.
-pub fn new(alias: &str) -> Result<[u8; KEY_LEN], String> {
+pub fn new(alias: &str) -> Result<Key, String> {
     check_alias(alias)?;
-    let mut k = [0u8; KEY_LEN];
+    let mut handout = Key([0u8; KEY_LEN]);
     SystemRandom::new()
-        .fill(&mut k)
+        .fill(&mut handout.0)
         .map_err(|_| "random failed".to_string())?;
     with_keys(|m| {
         if m.contains_key(alias) {
             return Err(format!("a key is already loaded under {alias:?}"));
         }
-        m.insert(alias.to_string(), Key(k));
-        Ok(k)
+        m.insert(alias.to_string(), Key(handout.0));
+        Ok(handout)
     })
 }
 
@@ -107,14 +121,18 @@ pub fn new(alias: &str) -> Result<[u8; KEY_LEN], String> {
 /// is accepted; a different key under a loaded alias is refused.
 pub fn restore(alias: &str, key: &[u8]) -> Result<(), String> {
     check_alias(alias)?;
-    let k: [u8; KEY_LEN] = key
-        .try_into()
-        .map_err(|_| format!("key must be {KEY_LEN} bytes"))?;
+    if key.len() != KEY_LEN {
+        return Err(format!("key must be {KEY_LEN} bytes"));
+    }
+    let mut k = Key([0u8; KEY_LEN]);
+    k.0.copy_from_slice(key);
     with_keys(|m| match m.get(alias) {
-        Some(have) if have.0 == k => Ok(()),
+        Some(have) if aws_lc_rs::constant_time::verify_slices_are_equal(&have.0, &k.0).is_ok() => {
+            Ok(())
+        }
         Some(_) => Err(format!("a different key is already loaded under {alias:?}")),
         None => {
-            m.insert(alias.to_string(), Key(k));
+            m.insert(alias.to_string(), k);
             Ok(())
         }
     })
@@ -280,14 +298,14 @@ mod tests {
     #[test]
     fn restore_after_restart_round_trips() {
         let alias = unique("restart");
-        let stored = new(&alias).unwrap();
+        let stored = new(&alias).unwrap().bytes().to_vec();
         let sealed = seal(&alias, b"a", b"kept").unwrap();
         assert!(delete(&alias)); // the process ends
         assert_eq!(open(&alias, &sealed, b"a"), Err(Fail::KeyUnavailable));
         restore(&alias, &stored).unwrap(); // the glue puts it back at start
         assert_eq!(open(&alias, &sealed, b"a").unwrap(), b"kept");
         restore(&alias, &stored).unwrap(); // the same key again is fine
-        let mut other = stored;
+        let mut other = stored.clone();
         other[0] ^= 1;
         assert!(
             restore(&alias, &other).is_err(),
