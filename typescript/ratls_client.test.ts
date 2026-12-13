@@ -12,6 +12,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as tls from "node:tls";
 import * as net from "node:net";
+import * as http from "node:http";
 import {
   ATTEST_PATH,
   ATTESTATION_HEADER,
@@ -49,6 +50,10 @@ import {
   privasysTrustAnchors,
   publicTrustRoots,
   quoteReportData,
+  refuseDebug,
+  SGX_QUOTE_ATTRIBUTES_FLAGS_OFF,
+  SGX_REPORT_ATTRIBUTES_FLAGS_OFF,
+  TDX_QUOTE_TD_ATTRIBUTES_OFF,
   spkiDerOf,
   verifyCertificateExtensions,
   verifyEvidence,
@@ -711,6 +716,66 @@ describe("verifyEvidence", () => {
     await assert.rejects(verifyEvidence(leafDer, mock, tdxPolicy), /MOCK quote/);
     const short = { ...ev, quote: ev.quote.subarray(0, 600) };
     await assert.rejects(verifyEvidence(leafDer, short, tdxPolicy), /TDX quote too small/);
+  });
+});
+
+describe("debug enclaves", () => {
+  const spki = spkiDerOf(leafDer);
+  const set = (b: Buffer, off: number, v: number): Buffer => { const c = Buffer.from(b); c[off] = v; return c; };
+  const rawReport = (): Buffer => { const r = Buffer.alloc(432, 0); r[0] = 1; return r; };
+  const sgx = fakeSgxQuote(Buffer.alloc(64));
+  const tdx = fakeTdxQuote(Buffer.alloc(64));
+
+  test("the DEBUG bit is read where each format keeps it, and only that bit counts", () => {
+    for (const [tee, raw] of [
+      [TeeType.Sgx, sgx],
+      [TeeType.Sgx, set(sgx, SGX_QUOTE_ATTRIBUTES_FLAGS_OFF, 0x01)], // INIT
+      [TeeType.Sgx, rawReport()],
+      [TeeType.Sgx, set(rawReport(), SGX_REPORT_ATTRIBUTES_FLAGS_OFF, 0x01)],
+      [TeeType.Tdx, tdx],
+      [TeeType.Tdx, set(tdx, TDX_QUOTE_TD_ATTRIBUTES_OFF, 0x02)],
+      [TeeType.SevSnp, Buffer.alloc(16, 0xff)],
+    ] as const) {
+      assert.doesNotThrow(() => refuseDebug(tee, raw), `${tee}`);
+    }
+    for (const [tee, raw] of [
+      [TeeType.Sgx, set(sgx, SGX_QUOTE_ATTRIBUTES_FLAGS_OFF, 0x03)],
+      [TeeType.Sgx, set(rawReport(), SGX_REPORT_ATTRIBUTES_FLAGS_OFF, 0x02)],
+      [TeeType.Tdx, set(tdx, TDX_QUOTE_TD_ATTRIBUTES_OFF, 0x01)],
+      [TeeType.Sgx, Buffer.from([3, 0, 0, 0, 0, 0])],
+      [TeeType.Tdx, Buffer.alloc(100, 4)],
+    ] as const) {
+      assert.throws(() => refuseDebug(tee, raw), /debug|too small/, `${tee}`);
+    }
+  });
+
+  test("verifyEvidence refuses a debug enclave or TD before any attestation server is asked", async () => {
+    let hits = 0;
+    const server = http.createServer((_req, res) => {
+      hits++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "OK" }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const endpoint = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/verify`;
+      const cases = [
+        { tee: "sgx" as const, factory: fakeSgxQuote, off: SGX_QUOTE_ATTRIBUTES_FLAGS_OFF, bit: 0x02, policy: { tee: TeeType.Sgx } },
+        { tee: "tdx" as const, factory: fakeTdxQuote, off: TDX_QUOTE_TD_ATTRIBUTES_OFF, bit: 0x01, policy: { tee: TeeType.Tdx } },
+      ];
+      for (const c of cases) {
+        const policy: VerificationPolicy = { ...c.policy, quoteVerification: { endpoint } };
+        const ev = evidenceFor(spki, AttestationMode.Deterministic, { tee: c.tee, quoteFactory: c.factory });
+        const before = hits;
+        await verifyEvidence(leafDer, ev, policy);
+        assert.equal(hits, before + 1, `${c.tee} without DEBUG asks the server once`);
+        const dbg = { ...ev, quote: set(ev.quote, c.off, ev.quote[c.off] | c.bit) };
+        await assert.rejects(verifyEvidence(leafDer, dbg, policy), /debug/);
+        assert.equal(hits, before + 1, `${c.tee} with DEBUG: a server was asked`);
+      }
+    } finally {
+      server.close();
+    }
   });
 });
 

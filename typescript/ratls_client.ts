@@ -98,6 +98,8 @@ const QUOTE_SKEW_MS = 5 * 60 * 1000;
 
 // SGX DCAP Quote v3: QuoteHeader(48) + ReportBody(384).
 export const SGX_QUOTE_MIN_SIZE = 432;
+/** ATTRIBUTES.FLAGS (report body + 48, little-endian u64); bit 1 is DEBUG. */
+export const SGX_QUOTE_ATTRIBUTES_FLAGS_OFF = 96;
 const SGX_QUOTE_MRENCLAVE_OFF = 112;
 const SGX_QUOTE_MRENCLAVE_END = 144;
 const SGX_QUOTE_MRSIGNER_OFF = 176;
@@ -107,6 +109,8 @@ const SGX_QUOTE_REPORT_DATA_END = 432;
 
 // SGX raw Report (sgx_create_report): no QuoteHeader, just ReportBody(432).
 export const SGX_REPORT_SIZE = 432;
+/** ATTRIBUTES.FLAGS (little-endian u64); bit 1 is DEBUG. */
+export const SGX_REPORT_ATTRIBUTES_FLAGS_OFF = 48;
 const SGX_REPORT_MRENCLAVE_OFF = 64;
 const SGX_REPORT_MRENCLAVE_END = 96;
 const SGX_REPORT_MRSIGNER_OFF = 128;
@@ -118,6 +122,8 @@ const SGX_REPORT_REPORT_DATA_END = 384;
 // firmware) does not identify the guest build; RTMR1 and RTMR2 carry the
 // kernel/initrd and command line, so a full identity is MRTD + RTMR1 + RTMR2.
 export const TDX_QUOTE_MIN_SIZE = 632;
+/** TDATTRIBUTES (report body + 120, little-endian u64); bit 0 is DEBUG. */
+export const TDX_QUOTE_TD_ATTRIBUTES_OFF = 168;
 const TDX_QUOTE_MRTD_OFF = 184;
 const TDX_QUOTE_MRTD_END = 232;
 const TDX_QUOTE_RTMR1_OFF = 424;
@@ -1324,6 +1330,36 @@ function expectRegister(name: string, actual: Buffer, expected?: Buffer): void {
   }
 }
 
+/**
+ * Refuses evidence from a debug enclave or TD: a debug launch of a published
+ * build has the same measurement, and its host can read its memory. SGX: the
+ * report's ATTRIBUTES.FLAGS DEBUG bit (bit 1); TDX: TDATTRIBUTES DEBUG (bit 0).
+ * Evidence too short to carry the field is refused too. The attestation server
+ * refuses debug quotes as well; this is the client's own check of what it can
+ * see. verifyEvidence calls it; exported for callers that hold a raw quote.
+ */
+export function refuseDebug(tee: TeeType, raw: Buffer): void {
+  let off: number;
+  let bit: bigint;
+  let what: string;
+  switch (tee) {
+    case TeeType.Sgx:
+      off = detectSgxFormat(raw) === SgxQuoteFormat.DcapV3 ? SGX_QUOTE_ATTRIBUTES_FLAGS_OFF : SGX_REPORT_ATTRIBUTES_FLAGS_OFF;
+      bit = 1n;
+      what = "a debug SGX enclave (ATTRIBUTES.FLAGS DEBUG)";
+      break;
+    case TeeType.Tdx:
+      off = TDX_QUOTE_TD_ATTRIBUTES_OFF;
+      bit = 0n;
+      what = "a debug TD (TDATTRIBUTES DEBUG)";
+      break;
+    default:
+      return;
+  }
+  if (raw.length < off + 8) throw new Error("evidence too small to carry its attributes");
+  if ((raw.readBigUInt64LE(off) >> bit) & 1n) throw new Error(`the evidence comes from ${what}: refused`);
+}
+
 function verifyMeasurements(raw: Buffer, policy: VerificationPolicy): void {
   switch (policy.tee) {
     case TeeType.Sgx: {
@@ -1387,6 +1423,7 @@ export async function verifyEvidence(der: Buffer, evidence: Evidence | undefined
 
   // 2. Measurement registers.
   verifyMeasurements(ev.quote, policy);
+  refuseDebug(policy.tee, ev.quote);
 
   // 3. report_data, predicted from the leaf and the evidence.
   const expected = expectedReportData(info.spkiDer, ev);
