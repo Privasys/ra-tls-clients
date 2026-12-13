@@ -21,6 +21,7 @@
 //! contains `{ "error": "message" }`. On success, it contains the
 //! attestation data.
 
+mod aead;
 mod crypto;
 mod keys;
 

@@ -14,9 +14,16 @@
 //! - `xwing_key_open` `{handle, sealed, info, aad}` → `{pt}`
 //! - `xwing_key_forget` `{handle}` → `{handle, forgotten}`
 //! - `xwing_key_sweep` `{}` → `{removed}`
+//! - `aes256gcm_seal` `{alias, aad, pt}` → `{sealed}` (`nonce || ct || tag`, the
+//!   nonce drawn here)
+//! - `aes256gcm_open` `{alias, sealed, aad}` → `{pt}`; an error has the kind
+//!   `key_unavailable` (no key under the alias now: its custody could not be
+//!   read, retry later) or `auth_failed` (the message did not verify), never
+//!   partial plaintext
 //!
 //! No operation of `ratls_crypto` returns a private key or takes one: this is
-//! enforced here, whatever the request holds, and never left to the glue's
+//! enforced here, whatever the request holds (a request holding a `key`,
+//! `sk`, `store_key` or `store_sk` field is refused), and never left to the glue's
 //! reading of it.
 //!
 //! `ratls_crypto_keystore` is the platform glue's only, never exposed to
@@ -28,6 +35,13 @@
 //!   `"notify"`); the key never expires and opens only its use's `info`
 //!   (`keys::Use`)
 //! - `xwing_key_restore_static` `{handle, sk, use}` → `{pk}`
+//! - `aes256gcm_key_new` `{alias}` → `{alias, store_key}`: an AES-256-GCM key
+//!   for data at rest, its bytes handed once for native custody (the iOS
+//!   Keychain, WhenUnlockedThisDeviceOnly; or wrapped by a non-exportable
+//!   Android Keystore key)
+//! - `aes256gcm_key_restore` `{alias, key}` → `{alias}`: put a kept key back
+//! - `aes256gcm_key_delete` `{alias}` → `{alias, deleted}` (the wallet wipe;
+//!   the glue deletes its stored copy)
 //!
 //! X-Wing is the HPKE profile's suite (KEM 0x647a, HKDF-SHA256, AES-256-GCM,
 //! base mode, single shot), from `ratls_client::xwing`. A sealed message is
@@ -49,6 +63,41 @@ fn bytes(req: &Value, name: &str) -> Result<Vec<u8>, String> {
     hex::decode(s).map_err(|_| format!("{name} is not hex"))
 }
 
+/// A failed request: its message, and for a seal or open the kind the caller
+/// acts on (`key_unavailable`, `auth_failed`).
+struct Failure {
+    msg: String,
+    kind: Option<&'static str>,
+}
+
+impl From<String> for Failure {
+    fn from(msg: String) -> Self {
+        Failure { msg, kind: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(msg: &str) -> Self {
+        Failure {
+            msg: msg.to_string(),
+            kind: None,
+        }
+    }
+}
+
+impl From<crate::aead::Fail> for Failure {
+    fn from(f: crate::aead::Fail) -> Self {
+        Failure {
+            msg: f.message(),
+            kind: Some(f.kind()),
+        }
+    }
+}
+
+/// Fields that would carry a secret key. JavaScript's entry refuses a request
+/// holding any of them, whatever its op, so no key ever comes in that way.
+const KEY_FIELDS: [&str; 4] = ["key", "sk", "store_key", "store_sk"];
+
 fn parse(request: &str) -> Result<(Value, String), String> {
     let req: Value =
         serde_json::from_str(request).map_err(|_| "request is not JSON".to_string())?;
@@ -56,17 +105,21 @@ fn parse(request: &str) -> Result<(Value, String), String> {
     Ok((req, op))
 }
 
-fn answer(r: Result<Value, String>) -> Value {
+fn answer(r: Result<Value, Failure>) -> Value {
     match r {
         Ok(v) => json!({ "ok": v }),
-        Err(e) => json!({ "error": e }),
+        Err(Failure { msg, kind: Some(k) }) => json!({ "error": msg, "kind": k }),
+        Err(Failure { msg, kind: None }) => json!({ "error": msg }),
     }
 }
 
 /// The app's entry (JavaScript). Public for the tests.
 pub fn call(request: &str) -> Value {
-    answer((|| {
+    answer((|| -> Result<Value, Failure> {
         let (req, op) = parse(request)?;
+        if let Some(f) = KEY_FIELDS.iter().find(|f| !req[**f].is_null()) {
+            return Err(format!("a key ({f}) is never given here").into());
+        }
         match op.as_str() {
             "random" => {
                 let len = req["len"].as_u64().ok_or("len required")? as usize;
@@ -119,14 +172,24 @@ pub fn call(request: &str) -> Value {
                 .map_err(|e| e.to_string())?;
                 Ok(json!({ "sealed": hex::encode(sealed) }))
             }
-            other => Err(format!("unknown op {other:?}")),
+            "aes256gcm_seal" => {
+                let alias = req["alias"].as_str().ok_or("alias required")?;
+                let sealed = crate::aead::seal(alias, &bytes(&req, "aad")?, &bytes(&req, "pt")?)?;
+                Ok(json!({ "sealed": hex::encode(sealed) }))
+            }
+            "aes256gcm_open" => {
+                let alias = req["alias"].as_str().ok_or("alias required")?;
+                let pt = crate::aead::open(alias, &bytes(&req, "sealed")?, &bytes(&req, "aad")?)?;
+                Ok(json!({ "pt": hex::encode(pt) }))
+            }
+            other => Err(format!("unknown op {other:?}").into()),
         }
     })())
 }
 
 /// The platform glue's entry (never JavaScript's). Public for the tests.
 pub fn call_keystore(request: &str) -> Value {
-    answer((|| {
+    answer((|| -> Result<Value, Failure> {
         let (req, op) = parse(request)?;
         match op.as_str() {
             "xwing_key_new_persisted" => {
@@ -163,7 +226,21 @@ pub fn call_keystore(request: &str) -> Value {
                 let pk = crate::keys::restore_static(handle, &bytes(&req, "sk")?, use_)?;
                 Ok(json!({ "pk": hex::encode(pk) }))
             }
-            other => Err(format!("unknown op {other:?}")),
+            "aes256gcm_key_new" => {
+                let alias = req["alias"].as_str().ok_or("alias required")?;
+                let k = crate::aead::new(alias)?;
+                Ok(json!({ "alias": alias, "store_key": hex::encode(k) }))
+            }
+            "aes256gcm_key_restore" => {
+                let alias = req["alias"].as_str().ok_or("alias required")?;
+                crate::aead::restore(alias, &bytes(&req, "key")?)?;
+                Ok(json!({ "alias": alias }))
+            }
+            "aes256gcm_key_delete" => {
+                let alias = req["alias"].as_str().ok_or("alias required")?;
+                Ok(json!({ "alias": alias, "deleted": crate::aead::delete(alias) }))
+            }
+            other => Err(format!("unknown op {other:?}").into()),
         }
     })())
 }
@@ -204,6 +281,92 @@ mod tests {
     fn ok(v: Value) -> Value {
         assert!(v.get("error").is_none(), "{v}");
         v["ok"].clone()
+    }
+
+    // The at-rest key is made and put back through the glue only; JavaScript
+    // seals and opens by alias, and no op of its entry takes or returns key
+    // bytes.
+    #[test]
+    fn aes256gcm_by_alias_never_hands_javascript_a_key() {
+        let alias = "test.ffi.credentials";
+        let made = ok(call_keystore(
+            &json!({"op": "aes256gcm_key_new", "alias": alias}).to_string(),
+        ));
+        let stored = made["store_key"].as_str().unwrap().to_string();
+        assert_eq!(stored.len(), 64);
+        // JavaScript cannot make, put back or pass a key, under any field.
+        for op in [
+            "aes256gcm_key_new",
+            "aes256gcm_key_restore",
+            "aes256gcm_key_delete",
+        ] {
+            let r = call(&json!({"op": op, "alias": alias}).to_string());
+            assert!(
+                r["error"].as_str().unwrap().contains("unknown op"),
+                "{op}: {r}"
+            );
+        }
+        for field in KEY_FIELDS {
+            let mut req = json!({"op": "aes256gcm_seal", "alias": alias, "aad": "", "pt": "00"});
+            req[field] = json!(stored);
+            let r = call(&req.to_string());
+            assert!(
+                r.get("ok").is_none() && r["error"].as_str().unwrap().contains("never given"),
+                "{field}: {r}"
+            );
+        }
+        let sealed = ok(call(
+            &json!({"op": "aes256gcm_seal", "alias": alias, "aad": "61", "pt": "6b657074"})
+                .to_string(),
+        ));
+        assert_eq!(
+            sealed.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["sealed"]
+        );
+        assert!(!sealed.to_string().contains(&stored));
+        let s = sealed["sealed"].as_str().unwrap().to_string();
+        let opened = ok(call(
+            &json!({"op": "aes256gcm_open", "alias": alias, "sealed": s, "aad": "61"}).to_string(),
+        ));
+        assert_eq!(
+            opened.as_object().unwrap().keys().collect::<Vec<_>>(),
+            vec!["pt"]
+        );
+        assert_eq!(opened["pt"], "6b657074");
+        // A tag flip and another AAD: auth_failed, no plaintext.
+        let mut flipped = hex::decode(&s).unwrap();
+        *flipped.last_mut().unwrap() ^= 1;
+        for (sealed_hex, aad) in [(hex::encode(&flipped), "61"), (s.clone(), "62")] {
+            let r = call(
+                &json!({"op": "aes256gcm_open", "alias": alias, "sealed": sealed_hex, "aad": aad})
+                    .to_string(),
+            );
+            assert_eq!(r["kind"], "auth_failed", "{r}");
+            assert!(r.get("ok").is_none());
+        }
+        // Deleted (or never put back, e.g. locked custody): key_unavailable.
+        assert_eq!(
+            ok(call_keystore(
+                &json!({"op": "aes256gcm_key_delete", "alias": alias}).to_string()
+            ))["deleted"],
+            true
+        );
+        let r = call(
+            &json!({"op": "aes256gcm_open", "alias": alias, "sealed": s, "aad": "61"}).to_string(),
+        );
+        assert_eq!(r["kind"], "key_unavailable", "{r}");
+        // The glue puts it back after a restart and the old message opens.
+        ok(call_keystore(
+            &json!({"op": "aes256gcm_key_restore", "alias": alias, "key": stored}).to_string(),
+        ));
+        assert_eq!(
+            ok(call(
+                &json!({"op": "aes256gcm_open", "alias": alias, "sealed": s, "aad": "61"})
+                    .to_string()
+            ))["pt"],
+            "6b657074"
+        );
+        call_keystore(&json!({"op": "aes256gcm_key_delete", "alias": alias}).to_string());
     }
 
     #[test]
