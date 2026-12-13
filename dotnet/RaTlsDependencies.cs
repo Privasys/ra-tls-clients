@@ -154,6 +154,8 @@ public static class DependencySets
         }
         if (!matched)
             throw new RaTlsException($"dependency {entry.AppId}: peer matches no pinned measurement (fail closed): {last?.Message}");
+        try { RaTlsVerifier.RefuseDebug(tee, peer.Quote.Raw); }
+        catch (RaTlsException e) { throw new RaTlsException($"dependency {entry.AppId}: {e.Message}", e); }
         try { RaTlsVerifier.VerifyExpectedOids(peer.CustomOids, entry.RequiredOids); }
         catch (RaTlsException e) { throw new RaTlsException($"dependency {entry.AppId}: {e.Message}", e); }
     }

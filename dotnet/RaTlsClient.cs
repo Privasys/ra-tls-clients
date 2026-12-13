@@ -57,6 +57,8 @@ public static class SgxQuoteLayout
 {
     // DCAP Quote v3: QuoteHeader(48) + ReportBody(384).
     public const int MinSize = 432;
+    /// <summary>ATTRIBUTES.FLAGS (report body + 48, little-endian u64); bit 1 is DEBUG.</summary>
+    public const int AttributesFlagsOff = 96;
     public const int MrEnclaveOff = 112;
     public const int MrEnclaveEnd = 144;
     public const int MrSignerOff = 176;
@@ -66,6 +68,8 @@ public static class SgxQuoteLayout
 
     // Raw Report (sgx_create_report): ReportBody(432) only.
     public const int ReportSize = 432;
+    /// <summary>ATTRIBUTES.FLAGS of a raw Report (little-endian u64); bit 1 is DEBUG.</summary>
+    public const int ReportAttributesFlagsOff = 48;
     public const int ReportMrEnclaveOff = 64;
     public const int ReportMrSignerOff = 128;
     public const int ReportReportDataOff = 320;
@@ -88,6 +92,8 @@ public static class SgxQuoteLayout
 public static class TdxQuoteLayout
 {
     public const int MinSize = 632;
+    /// <summary>TDATTRIBUTES (report body + 120, little-endian u64); bit 0 is DEBUG.</summary>
+    public const int TdAttributesOff = 168;
     public const int MrTdOff = 184;
     public const int MrTdEnd = 232;
     public const int Rtmr1Off = 424;
@@ -674,6 +680,7 @@ public static class RaTlsVerifier
 
         // 2. Measurement registers.
         VerifyMeasurements(ev.Quote, policy);
+        RefuseDebug(policy.Tee, ev.Quote);
 
         // 3. report_data, predicted from the leaf and the evidence.
         var expected = ExpectedReportData(RaTlsCertInspector.SpkiDerOf(cert), ev);
@@ -713,6 +720,39 @@ public static class RaTlsVerifier
     {
         if (info.V1Leaf)
             throw new RaTlsException("v1 RA-TLS certificate (evidence inside the certificate) is not accepted by a v2 verifier");
+    }
+
+    /// <summary>
+    /// Refuses evidence from a debug enclave or TD: a debug launch of a published build has the
+    /// same measurement, and its host can read its memory. SGX: the report's ATTRIBUTES.FLAGS
+    /// DEBUG bit (bit 1); TDX: TDATTRIBUTES DEBUG (bit 0). Evidence too short to carry the field
+    /// is refused too. The attestation server refuses debug quotes as well; this is the client's
+    /// own check of what it can see.
+    /// </summary>
+    public static void RefuseDebug(TeeType tee, byte[] raw)
+    {
+        int off, bit;
+        string what;
+        switch (tee)
+        {
+            case TeeType.Sgx:
+                off = SgxQuoteLayout.DetectFormat(raw) == SgxQuoteFormat.DcapV3
+                    ? SgxQuoteLayout.AttributesFlagsOff
+                    : SgxQuoteLayout.ReportAttributesFlagsOff;
+                bit = 1;
+                what = "a debug SGX enclave (ATTRIBUTES.FLAGS DEBUG)";
+                break;
+            case TeeType.Tdx:
+                off = TdxQuoteLayout.TdAttributesOff;
+                bit = 0;
+                what = "a debug TD (TDATTRIBUTES DEBUG)";
+                break;
+            default:
+                return;
+        }
+        if (raw.Length < off + 8) throw new RaTlsException("evidence too small to carry its attributes");
+        if ((BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(off, 8)) & (1UL << bit)) != 0)
+            throw new RaTlsException($"the evidence comes from {what}: refused");
     }
 
     /// <summary>Checks the measurement registers of a raw quote against the policy's non-null fields.</summary>
