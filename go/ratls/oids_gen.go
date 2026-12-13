@@ -84,6 +84,8 @@ const (
 	OidWorkloadPolicyDigest = "1.3.6.1.4.1.65230.5.4.9"
 	// OidPlatformClockKeyHash is Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
 	OidPlatformClockKeyHash = "1.3.6.1.4.1.65230.5.4.10"
+	// OidWorkloadDevBuild is Development Build (1.3.6.1.4.1.65230.5.4.11): app-defined (SDK set-attestation-extension), the UTF-8 string "dev": published by an app's development build (one that may, for example, hold keys outside a vault). Its presence, with any value, means the build is not production: readers never pin it and never treat it as production. It is the app's own statement, so it can only lower trust: its absence proves nothing.
+	OidWorkloadDevBuild = "1.3.6.1.4.1.65230.5.4.11"
 )
 
 // Arc 6, Workload keys and state: Key source and authenticated state of one workload.
@@ -162,6 +164,7 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadAppSlot8Reserved, Name: "WORKLOAD_APP_SLOT_8_RESERVED", Label: "Reserved", Category: "workload-configuration", Reserved: true, AppDefined: true},
 	{OID: OidWorkloadPolicyDigest, Name: "WORKLOAD_POLICY_DIGEST", Label: "Policy Digest", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidPlatformClockKeyHash, Name: "PLATFORM_CLOCK_KEY_HASH", Label: "Platform Clock Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
+	{OID: OidWorkloadDevBuild, Name: "WORKLOAD_DEV_BUILD", Label: "Development Build", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadKeySource, Name: "WORKLOAD_KEY_SOURCE", Label: "Workload Key Source", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadKeyExportable, Name: "WORKLOAD_KEY_EXPORTABLE", Label: "Workload Key Exportable", Category: "workload-keys-state", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadStateRoot, Name: "WORKLOAD_STATE_ROOT", Label: "Workload State Root", Category: "workload-keys-state", Reserved: true, AppDefined: false},
@@ -233,6 +236,8 @@ func OidLabel(oid string) string {
 		return "Policy Digest"
 	case "1.3.6.1.4.1.65230.5.4.10":
 		return "Platform Clock Key Hash"
+	case "1.3.6.1.4.1.65230.5.4.11":
+		return "Development Build"
 	case "1.3.6.1.4.1.65230.6.1":
 		return "Workload Key Source"
 	case "1.3.6.1.4.1.65230.6.2":

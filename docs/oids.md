@@ -65,6 +65,7 @@ Configuration of one workload, including the app-defined sub-arc.
 | `5.4.8` | `WORKLOAD_APP_SLOT_8_RESERVED` | Reserved | reserved, never assigned: used in old history | no | no | new |
 | `5.4.9` | `WORKLOAD_POLICY_DIGEST` | Policy Digest | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the workload's active service-ceiling policy document | no | yes | new |
 | `5.4.10` | `PLATFORM_CLOCK_KEY_HASH` | Platform Clock Key Hash | app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first | no | yes | new |
+| `5.4.11` | `WORKLOAD_DEV_BUILD` | Development Build | app-defined (SDK set-attestation-extension), the UTF-8 string "dev": published by an app's development build (one that may, for example, hold keys outside a vault). Its presence, with any value, means the build is not production: readers never pin it and never treat it as production. It is the app's own statement, so it can only lower trust: its absence proves nothing | no | yes | new |
 
 ## Arc 6, Workload keys and state
 

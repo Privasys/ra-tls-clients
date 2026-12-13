@@ -71,6 +71,8 @@ pub const OID_WORKLOAD_APP_SLOT_8_RESERVED: &str = "1.3.6.1.4.1.65230.5.4.8";
 pub const OID_WORKLOAD_POLICY_DIGEST: &str = "1.3.6.1.4.1.65230.5.4.9";
 /// Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
 pub const OID_PLATFORM_CLOCK_KEY_HASH: &str = "1.3.6.1.4.1.65230.5.4.10";
+/// Development Build (1.3.6.1.4.1.65230.5.4.11): app-defined (SDK set-attestation-extension), the UTF-8 string "dev": published by an app's development build (one that may, for example, hold keys outside a vault). Its presence, with any value, means the build is not production: readers never pin it and never treat it as production. It is the app's own statement, so it can only lower trust: its absence proves nothing.
+pub const OID_WORKLOAD_DEV_BUILD: &str = "1.3.6.1.4.1.65230.5.4.11";
 
 // Arc 6, Workload keys and state: Key source and authenticated state of one workload.
 /// Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".
@@ -151,6 +153,7 @@ pub const ALL_OIDS: &[OidEntry] = &[
     OidEntry { oid: OID_WORKLOAD_APP_SLOT_8_RESERVED, name: "WORKLOAD_APP_SLOT_8_RESERVED", label: "Reserved", category: "workload-configuration", reserved: true, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_POLICY_DIGEST, name: "WORKLOAD_POLICY_DIGEST", label: "Policy Digest", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_PLATFORM_CLOCK_KEY_HASH, name: "PLATFORM_CLOCK_KEY_HASH", label: "Platform Clock Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
+    OidEntry { oid: OID_WORKLOAD_DEV_BUILD, name: "WORKLOAD_DEV_BUILD", label: "Development Build", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_KEY_SOURCE, name: "WORKLOAD_KEY_SOURCE", label: "Workload Key Source", category: "workload-keys-state", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_KEY_EXPORTABLE, name: "WORKLOAD_KEY_EXPORTABLE", label: "Workload Key Exportable", category: "workload-keys-state", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_STATE_ROOT, name: "WORKLOAD_STATE_ROOT", label: "Workload State Root", category: "workload-keys-state", reserved: true, app_defined: false },
@@ -193,6 +196,7 @@ pub fn oid_label(oid: &str) -> String {
         "1.3.6.1.4.1.65230.5.4.8" => "Reserved".to_string(),
         "1.3.6.1.4.1.65230.5.4.9" => "Policy Digest".to_string(),
         "1.3.6.1.4.1.65230.5.4.10" => "Platform Clock Key Hash".to_string(),
+        "1.3.6.1.4.1.65230.5.4.11" => "Development Build".to_string(),
         "1.3.6.1.4.1.65230.6.1" => "Workload Key Source".to_string(),
         "1.3.6.1.4.1.65230.6.2" => "Workload Key Exportable".to_string(),
         "1.3.6.1.4.1.65230.6.3" => "Workload State Root".to_string(),

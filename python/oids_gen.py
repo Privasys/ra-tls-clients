@@ -61,6 +61,8 @@ OID_WORKLOAD_APP_SLOT_8_RESERVED = "1.3.6.1.4.1.65230.5.4.8"
 OID_WORKLOAD_POLICY_DIGEST = "1.3.6.1.4.1.65230.5.4.9"
 # Platform Clock Key Hash (1.3.6.1.4.1.65230.5.4.10): app-defined (SDK set-attestation-extension), 32 bytes, SHA-256 of the raw 32-byte Ed25519 public key that signs the platform clock (not an SPKI hash). Any app can write this sub-arc, so the meaning holds only on an app the platform granted the clock-monitor right: a reader keys on the app id (4.1) and that right first.
 OID_PLATFORM_CLOCK_KEY_HASH = "1.3.6.1.4.1.65230.5.4.10"
+# Development Build (1.3.6.1.4.1.65230.5.4.11): app-defined (SDK set-attestation-extension), the UTF-8 string "dev": published by an app's development build (one that may, for example, hold keys outside a vault). Its presence, with any value, means the build is not production: readers never pin it and never treat it as production. It is the app's own statement, so it can only lower trust: its absence proves nothing.
+OID_WORKLOAD_DEV_BUILD = "1.3.6.1.4.1.65230.5.4.11"
 # Workload Key Source (1.3.6.1.4.1.65230.6.1): UTF-8 string, "byok:<fingerprint>", "generated" or "vault:<path>".
 OID_WORKLOAD_KEY_SOURCE = "1.3.6.1.4.1.65230.6.1"
 # Workload Key Exportable (1.3.6.1.4.1.65230.6.2): DER BOOLEAN, exactly 01 01 FF (a person can export the workload key: its owner and holders of the app export role, each with a bound passkey approval) or 01 01 00 (no person can; only the app's own enclave reads it). Taken from the key policy the runtime read over its attested connection, for the key generation it opened; absent when there is no encrypted volume or the read failed. Readers accept only those two encodings: anything else, including the UTF-8 storage list older container runtimes published here, and an absent extension, mean unknown, never false..
@@ -122,6 +124,7 @@ ALL_OIDS = [
     {"oid": OID_WORKLOAD_APP_SLOT_8_RESERVED, "name": "WORKLOAD_APP_SLOT_8_RESERVED", "label": "Reserved", "category": "workload-configuration", "reserved": True, "app_defined": True},
     {"oid": OID_WORKLOAD_POLICY_DIGEST, "name": "WORKLOAD_POLICY_DIGEST", "label": "Policy Digest", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_PLATFORM_CLOCK_KEY_HASH, "name": "PLATFORM_CLOCK_KEY_HASH", "label": "Platform Clock Key Hash", "category": "workload-configuration", "reserved": False, "app_defined": True},
+    {"oid": OID_WORKLOAD_DEV_BUILD, "name": "WORKLOAD_DEV_BUILD", "label": "Development Build", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_WORKLOAD_KEY_SOURCE, "name": "WORKLOAD_KEY_SOURCE", "label": "Workload Key Source", "category": "workload-keys-state", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_KEY_EXPORTABLE, "name": "WORKLOAD_KEY_EXPORTABLE", "label": "Workload Key Exportable", "category": "workload-keys-state", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_STATE_ROOT, "name": "WORKLOAD_STATE_ROOT", "label": "Workload State Root", "category": "workload-keys-state", "reserved": True, "app_defined": False},
@@ -162,6 +165,7 @@ OID_LABELS = {
     "1.3.6.1.4.1.65230.5.4.8": "Reserved",
     "1.3.6.1.4.1.65230.5.4.9": "Policy Digest",
     "1.3.6.1.4.1.65230.5.4.10": "Platform Clock Key Hash",
+    "1.3.6.1.4.1.65230.5.4.11": "Development Build",
     "1.3.6.1.4.1.65230.6.1": "Workload Key Source",
     "1.3.6.1.4.1.65230.6.2": "Workload Key Exportable",
     "1.3.6.1.4.1.65230.6.3": "Workload State Root",
