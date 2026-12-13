@@ -356,6 +356,12 @@ public sealed record GpuAttestationResult(
 public sealed record VerificationPolicy(
     TeeType Tee,
     byte[]? MrEnclave = null,
+    /// <summary>
+    /// Expected SGX MRSIGNER (32 bytes). Enclave OS Mini signs each build with a fresh key,
+    /// so MRSIGNER does not identify a Privasys enclave: pin <c>MrEnclave</c> (or the app's
+    /// code digest). MRSIGNER is a meaningful pin only for an SGX enclave whose signer keeps
+    /// its key.
+    /// </summary>
     byte[]? MrSigner = null,
     byte[]? MrTd = null,
     /// <summary>TDX runtime registers (48 bytes each). A full TDX identity pins MRTD and both image-derived registers.</summary>

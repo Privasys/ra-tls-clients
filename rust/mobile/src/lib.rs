@@ -987,6 +987,8 @@ struct PolicyJson {
     tee: String,
     #[serde(default)]
     mrenclave: Option<String>,
+    /// Enclave OS Mini signs each build with a fresh key, so MRSIGNER does not
+    /// identify a Privasys enclave: pin `mrenclave`.
     #[serde(default)]
     mrsigner: Option<String>,
     #[serde(default)]

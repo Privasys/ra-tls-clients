@@ -50,6 +50,10 @@ char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_pa
 /// Policy JSON fields:
 ///   - "tee": "sgx" | "tdx" | "sev-snp" | "nvidia-gpu"          (required)
 ///   - "mrenclave", "mrsigner": "hex64"                        (optional, SGX)
+///                                                              (Enclave OS Mini signs each
+///                                                              build with a fresh key, so
+///                                                              "mrsigner" does not identify a
+///                                                              Privasys enclave: pin "mrenclave")
 ///   - "mrtd": "hex96"                                         (optional, TDX)
 ///   - "attestation": "challenge" | "deterministic"            (default "challenge"; "none"
 ///                                                              is refused here)

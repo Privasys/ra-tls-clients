@@ -312,6 +312,11 @@ type VerificationPolicy struct {
 	// MRENCLAVE is the expected SGX MRENCLAVE (32 bytes). Nil to skip.
 	MRENCLAVE []byte
 	// MRSIGNER is the expected SGX MRSIGNER (32 bytes). Nil to skip.
+	//
+	// Enclave OS Mini signs each build with a fresh key, so MRSIGNER does not
+	// identify a Privasys enclave: pin MRENCLAVE (or the app's code digest).
+	// MRSIGNER is a meaningful pin only for an SGX enclave whose signer keeps
+	// its key.
 	MRSIGNER []byte
 	// MRTD is the expected TDX MRTD (48 bytes). Nil to skip.
 	MRTD []byte

@@ -506,7 +506,12 @@ export interface VerificationPolicy {
   tee: TeeType;
   /** Expected SGX MRENCLAVE (32 bytes). */
   mrEnclave?: Buffer;
-  /** Expected SGX MRSIGNER (32 bytes). */
+  /**
+   * Expected SGX MRSIGNER (32 bytes). Enclave OS Mini signs each build with a
+   * fresh key, so MRSIGNER does not identify a Privasys enclave: pin mrEnclave
+   * (or the app's code digest). MRSIGNER is a meaningful pin only for an SGX
+   * enclave whose signer keeps its key.
+   */
   mrSigner?: Buffer;
   /** Expected TDX MRTD (48 bytes). */
   mrTd?: Buffer;

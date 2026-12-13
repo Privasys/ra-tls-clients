@@ -186,7 +186,9 @@ After the handshake and before any application data:
 3. Parse the response; reject `v != 2` or a mode different from the one requested.
 4. Quote: signature and TCB through the attestation server, as in v1 (same request and
    response shape, the quote body is unchanged). Measurements against the caller's
-   policy (MRENCLAVE / MRSIGNER, MRTD / RTMRs), including the runtime's measured OIDs
+   policy (MRENCLAVE / MRSIGNER, MRTD / RTMRs; Enclave OS Mini signs each build with a
+   fresh key, so a Privasys SGX enclave is pinned by MRENCLAVE, never by MRSIGNER
+   alone), including the runtime's measured OIDs
    in the certificate against the quote's measurements where the policy pins them.
    Platform, when the policy carries an allow-list (`AllowedPlatformIDs`): the server
    reports the hardware identity it read from the verified evidence (PCK Platform

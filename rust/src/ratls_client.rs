@@ -601,6 +601,11 @@ pub struct VerificationPolicy {
     /// Expected MRENCLAVE (SGX, 32 bytes). `None` = skip.
     pub mr_enclave: Option<[u8; 32]>,
     /// Expected MRSIGNER (SGX, 32 bytes). `None` = skip.
+    ///
+    /// Enclave OS Mini signs each build with a fresh key, so MRSIGNER does not
+    /// identify a Privasys enclave: pin MRENCLAVE (or the app's code digest).
+    /// MRSIGNER is a meaningful pin only for an SGX enclave whose signer keeps
+    /// its key.
     pub mr_signer: Option<[u8; 32]>,
     /// Expected MRTD (TDX, 48 bytes). `None` = skip.
     pub mr_td: Option<[u8; 48]>,
