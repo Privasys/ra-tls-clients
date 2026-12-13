@@ -600,6 +600,67 @@ def test_verify_peer_is_dependency():
         verify_peer_is_dependency(no_app, TeeType.TDX, _dep_set())
 
 
+def _with(raw: bytes, off: int, value: int) -> bytes:
+    b = bytearray(raw)
+    b[off] = value
+    return bytes(b)
+
+
+def test_the_debug_bit_is_read_where_each_format_keeps_it():
+    sgx = sgx_quote_with(bytes(64))
+    tdx = tdx_quote_with(bytes(64))
+    raw_report = _with(bytes(rc.SGX_REPORT_SIZE), 0, 1)
+    for tee, raw in [
+        (TeeType.SGX, sgx),
+        (TeeType.SGX, _with(sgx, rc.SGX_QUOTE_ATTRIBUTES_FLAGS.start, 0x01)),  # INIT
+        (TeeType.SGX, raw_report),
+        (TeeType.SGX, _with(raw_report, rc.SGX_REPORT_ATTRIBUTES_FLAGS.start, 0x01)),
+        (TeeType.TDX, tdx),
+        (TeeType.TDX, _with(tdx, rc.TDX_QUOTE_TD_ATTRIBUTES.start, 0x02)),
+        (TeeType.SEV_SNP, b"\xff" * 16),
+    ]:
+        rc.refuse_debug(tee, raw)
+    for tee, raw in [
+        (TeeType.SGX, _with(sgx, rc.SGX_QUOTE_ATTRIBUTES_FLAGS.start, 0x03)),
+        (TeeType.SGX, _with(raw_report, rc.SGX_REPORT_ATTRIBUTES_FLAGS.start, 0x02)),
+        (TeeType.TDX, _with(tdx, rc.TDX_QUOTE_TD_ATTRIBUTES.start, 0x01)),
+        (TeeType.SGX, bytes([3, 0, 0, 0, 0, 0])),
+        (TeeType.TDX, b"\x04" * 100),
+    ]:
+        with pytest.raises(ValueError, match="debug|too small"):
+            rc.refuse_debug(tee, raw)
+
+
+@pytest.mark.parametrize("family", ["sgx", "tdx"])
+def test_verify_evidence_refuses_a_debug_enclave_before_any_server(family):
+    srv = FakeAttestationServer(reports_platform=False)
+    try:
+        der = make_cert([der_ext(OID_IMAGE_PROFILE, b"production")])
+        tee = TeeType.SGX if family == "sgx" else TeeType.TDX
+        off, bit = ((rc.SGX_QUOTE_ATTRIBUTES_FLAGS.start, 0x02) if family == "sgx"
+                    else (rc.TDX_QUOTE_TD_ATTRIBUTES.start, 0x01))
+        policy = VerificationPolicy(tee=tee, quote_verification=rc.QuoteVerificationConfig(endpoint=srv.endpoint))
+        ev = _deterministic_evidence(VECTOR_SPKI, tee=family)
+        verify_evidence(der, ev, policy)
+        assert srv.hits == 1
+        dbg = Evidence(**{**ev.__dict__, "quote": _with(ev.quote, off, ev.quote[off] | bit)})
+        with pytest.raises(ValueError, match="debug"):
+            verify_evidence(der, dbg, policy)
+        assert srv.hits == 1, "a server was asked"
+    finally:
+        srv.close()
+
+
+def test_a_debug_dependency_peer_is_refused():
+    der = make_cert([der_ext(OID_WORKLOAD_APP_ID, APP_ID), der_ext(OID_IMAGE_PROFILE, b"production")])
+    peer = verify_evidence(der, _deterministic_evidence(VECTOR_SPKI), VerificationPolicy(tee=TeeType.TDX))
+    verify_peer_is_dependency(peer, TeeType.TDX, _dep_set())
+    off = rc.TDX_QUOTE_TD_ATTRIBUTES.start
+    peer.quote.raw = _with(peer.quote.raw, off, peer.quote.raw[off] | 0x01)
+    with pytest.raises(ValueError, match="debug TD"):
+        verify_peer_is_dependency(peer, TeeType.TDX, _dep_set())
+
+
 # ---------------------------------------------------------------------------
 #  Client: modes and the CPython exporter limitation
 # ---------------------------------------------------------------------------
@@ -1273,6 +1334,7 @@ class FakeAttestationServer:
         from http.server import BaseHTTPRequestHandler, HTTPServer
         outer = self
         self.last_request: dict = {}
+        self.hits = 0
         platform = platform or {"ppid": PPID, "platformInstanceId": PIID, "fmspc": "00806f050000"}
 
         class Handler(BaseHTTPRequestHandler):
@@ -1281,6 +1343,7 @@ class FakeAttestationServer:
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.hits += 1
                 outer.last_request = req
                 resp = {"success": True, "status": "OK", "teeType": "tdx", "tcbStatus": "UpToDate"}
                 if reports_platform:

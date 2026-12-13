@@ -232,12 +232,16 @@ PRIVASYS_TRUST_ANCHORS_PEM = PRIVASYS_INTERMEDIATE_CA_PEM + PRIVASYS_INTERMEDIAT
 
 # SGX DCAP Quote v3: QuoteHeader(48) + ReportBody(384).
 SGX_QUOTE_MIN_SIZE = 432
+# ATTRIBUTES.FLAGS (report body + 48, little-endian u64); bit 1 is DEBUG.
+SGX_QUOTE_ATTRIBUTES_FLAGS = slice(96, 104)
 SGX_QUOTE_MRENCLAVE = slice(112, 144)
 SGX_QUOTE_MRSIGNER = slice(176, 208)
 SGX_QUOTE_REPORT_DATA = slice(368, 432)
 
 # SGX raw Report (sgx_create_report): no QuoteHeader, just ReportBody(432).
 SGX_REPORT_SIZE = 432
+# ATTRIBUTES.FLAGS (little-endian u64); bit 1 is DEBUG.
+SGX_REPORT_ATTRIBUTES_FLAGS = slice(48, 56)
 SGX_REPORT_MRENCLAVE = slice(64, 96)
 SGX_REPORT_MRSIGNER = slice(128, 160)
 SGX_REPORT_REPORT_DATA = slice(320, 384)
@@ -246,6 +250,8 @@ SGX_REPORT_REPORT_DATA = slice(320, 384)
 # firmware) does not identify the guest build; RTMR1 and RTMR2 carry the
 # kernel, initrd and cmdline, so a full identity is MRTD + RTMR1 + RTMR2.
 TDX_QUOTE_MIN_SIZE = 632
+# TDATTRIBUTES (report body + 120, little-endian u64); bit 0 is DEBUG.
+TDX_QUOTE_TD_ATTRIBUTES = slice(168, 176)
 TDX_QUOTE_MRTD = slice(184, 232)
 TDX_QUOTE_RTMR1 = slice(424, 472)
 TDX_QUOTE_RTMR2 = slice(472, 520)
@@ -1181,6 +1187,7 @@ def verify_evidence(der: bytes, ev: Optional[Evidence], policy: VerificationPoli
 
     # 2. Measurement registers.
     _verify_measurements(ev.quote, policy)
+    refuse_debug(policy.tee, ev.quote)
 
     # 3. report_data, predicted from the leaf and the evidence.
     expected = expected_report_data(info.spki_der, ev)
@@ -1227,6 +1234,26 @@ def _verify_image_profile(exts: list[OidExtension], policy: VerificationPolicy) 
 def _check_register(raw: bytes, sl: slice, expected: Optional[bytes], name: str) -> None:
     if expected is not None and raw[sl] != expected:
         raise ValueError(f"{name} mismatch: got {raw[sl].hex()}, expected {expected.hex()}")
+
+
+def refuse_debug(tee: TeeType, raw: bytes) -> None:
+    """Refuse evidence from a debug enclave or TD: a debug launch of a
+    published build has the same measurement, and its host can read its
+    memory. SGX: the report's ATTRIBUTES.FLAGS DEBUG bit (bit 1); TDX:
+    TDATTRIBUTES DEBUG (bit 0). Evidence too short to carry the field is
+    refused too. The attestation server refuses debug quotes as well; this is
+    the client's own check of what it can see. Raises ValueError."""
+    if tee is TeeType.SGX:
+        sl = SGX_REPORT_ATTRIBUTES_FLAGS if detect_sgx_raw_report(raw) else SGX_QUOTE_ATTRIBUTES_FLAGS
+        bit, what = 1, "a debug SGX enclave (ATTRIBUTES.FLAGS DEBUG)"
+    elif tee is TeeType.TDX:
+        sl, bit, what = TDX_QUOTE_TD_ATTRIBUTES, 0, "a debug TD (TDATTRIBUTES DEBUG)"
+    else:
+        return
+    if len(raw) < sl.stop:
+        raise ValueError("evidence too small to carry its attributes")
+    if (int.from_bytes(raw[sl], "little") >> bit) & 1:
+        raise ValueError(f"the evidence comes from {what}: refused")
 
 
 def _verify_measurements(raw: bytes, policy: VerificationPolicy) -> None:
@@ -1542,6 +1569,10 @@ def match_dependency(peer: CertInfo, tee: TeeType, entry: DependencyEntry) -> No
             last = str(exc)
     else:
         raise ValueError(f"dependency {entry.app_id}: peer matches no pinned measurement (fail closed): {last}")
+    try:
+        refuse_debug(tee, peer.quote.raw)
+    except ValueError as exc:
+        raise ValueError(f"dependency {entry.app_id}: {exc}") from None
     try:
         _verify_expected_oids(peer.custom_oids, entry.required_oids)
     except ValueError as exc:
