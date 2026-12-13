@@ -1736,6 +1736,8 @@ mod verify_quote_ffi {
     fn refusals_are_typed() {
         let mut raw_report = quote();
         raw_report[0] = 0;
+        let mut debug = quote();
+        debug[ratls_client::sgx_quote::ATTRIBUTES_FLAGS.start] = 0x02;
         let tdx_policy = format!(
             r#"{{"tee":"tdx","quote":"{}"{TOKEN}}}"#,
             URL_SAFE_NO_PAD.encode(quote())
@@ -1755,6 +1757,7 @@ mod verify_quote_ffi {
             ),
             (req(b"MOCK_QUOTE:x", TOKEN), "quote_invalid"),
             (req(&raw_report, TOKEN), "quote_invalid"),
+            (req(&debug, TOKEN), "quote_invalid"),
             (
                 req(
                     &quote(),

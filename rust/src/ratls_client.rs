@@ -67,6 +67,8 @@ pub use attest::{
 /// SGX DCAP Quote v3 layout: QuoteHeader(48) + ReportBody(384).
 pub mod sgx_quote {
     pub const MIN_SIZE: usize = 432;
+    /// ATTRIBUTES.FLAGS (report body + 48, little-endian u64); bit 1 is DEBUG.
+    pub const ATTRIBUTES_FLAGS: std::ops::Range<usize> = 96..104;
     pub const MRENCLAVE: std::ops::Range<usize> = 112..144;
     pub const MRSIGNER: std::ops::Range<usize> = 176..208;
     pub const REPORT_DATA: std::ops::Range<usize> = 368..432;
@@ -79,6 +81,8 @@ pub mod sgx_quote {
 /// 48-byte QuoteHeader prefix.
 pub mod sgx_report {
     pub const SIZE: usize = 432;
+    /// ATTRIBUTES.FLAGS (little-endian u64); bit 1 is DEBUG.
+    pub const ATTRIBUTES_FLAGS: std::ops::Range<usize> = 48..56;
     pub const MRENCLAVE: std::ops::Range<usize> = 64..96;
     pub const MRSIGNER: std::ops::Range<usize> = 128..160;
     pub const REPORT_DATA: std::ops::Range<usize> = 320..384;
@@ -87,6 +91,8 @@ pub mod sgx_report {
 /// TDX DCAP Quote v4 layout: Quote4Header(48) + Report2Body(584).
 pub mod tdx_quote {
     pub const MIN_SIZE: usize = 632;
+    /// TDATTRIBUTES (report body + 120, little-endian u64); bit 0 is DEBUG.
+    pub const TD_ATTRIBUTES: std::ops::Range<usize> = 168..176;
     pub const MRTD: std::ops::Range<usize> = 184..232;
     // The TDREPORT td_info places MRCONFIGID / MROWNER / MROWNERCONFIG
     // (3 × 48 B) after MRTD, then RTMR0..3 (4 × 48 B), then REPORT_DATA.
@@ -973,6 +979,7 @@ pub fn verify_evidence_typed(
 
     // 2. Measurement registers.
     verify_measurements(&ev.quote, policy).map_err(bad)?;
+    refuse_debug(policy.tee, &ev.quote).map_err(bad)?;
 
     // 3. report_data: predicted from the leaf and the evidence.
     let spki = spki_der_of(der).map_err(bad)?;
@@ -1072,6 +1079,7 @@ fn verify_quote_roots(
         return Err(bad("not an SGX DCAP v3 quote (header TEE type)".into()));
     }
     verify_measurements(quote, policy).map_err(bad)?;
+    refuse_debug(policy.tee, quote).map_err(bad)?;
     let verdicts = quote_verification::verify_all(
         &policy.quote_verification,
         quote,
@@ -1115,6 +1123,38 @@ fn verify_image_profile(
             ));
         }
         return Ok(());
+    }
+    Ok(())
+}
+
+/// Refuses evidence from a debug enclave or TD: a debug launch of a published
+/// build has the same measurement, and its host can read its memory. SGX: the
+/// report's ATTRIBUTES.FLAGS DEBUG bit (bit 1); TDX: TDATTRIBUTES DEBUG
+/// (bit 0). Evidence too short to carry the field is refused too. The
+/// attestation server refuses debug quotes as well; this is the client's own
+/// check of what it can see.
+fn refuse_debug(tee: TeeType, raw: &[u8]) -> Result<(), String> {
+    let (range, bit, what) = match tee {
+        TeeType::Sgx => {
+            let range = match detect_sgx_format(raw) {
+                SgxQuoteFormat::DcapV3 => sgx_quote::ATTRIBUTES_FLAGS,
+                SgxQuoteFormat::RawReport => sgx_report::ATTRIBUTES_FLAGS,
+            };
+            (range, 1u32, "a debug SGX enclave (ATTRIBUTES.FLAGS DEBUG)")
+        }
+        TeeType::Tdx => (
+            tdx_quote::TD_ATTRIBUTES,
+            0,
+            "a debug TD (TDATTRIBUTES DEBUG)",
+        ),
+        _ => return Ok(()),
+    };
+    let field = raw
+        .get(range)
+        .ok_or_else(|| "evidence too small to carry its attributes".to_string())?;
+    let flags = u64::from_le_bytes(field.try_into().expect("8-byte range"));
+    if flags & (1 << bit) != 0 {
+        return Err(format!("the evidence comes from {what}: refused"));
     }
     Ok(())
 }
@@ -3676,6 +3716,8 @@ pub mod dependencies {
                 entry.app_id, last_err
             ));
         }
+        super::refuse_debug(tee, &quote.raw)
+            .map_err(|e| format!("dependency {}: {e}", entry.app_id))?;
 
         super::verify_expected_oids(&peer.custom_oids, &entry.required_oids)
             .map_err(|e| format!("dependency {}: {}", entry.app_id, e))?;
@@ -4009,6 +4051,13 @@ pub mod dependencies {
                 verify_peer_is_dependency(&anon, TeeType::Sgx, &set).is_err(),
                 "expected fail-closed when peer has no app-id"
             );
+
+            // The pinned build, launched in debug mode.
+            let mut debug = good.clone();
+            let q = debug.quote.as_mut().unwrap();
+            q.raw[sgx_report::ATTRIBUTES_FLAGS.start] |= 0x02;
+            let e = verify_peer_is_dependency(&debug, TeeType::Sgx, &set).unwrap_err();
+            assert!(e.contains("debug SGX enclave"), "{e}");
         }
     }
 }
@@ -4263,6 +4312,103 @@ mod attestation_server_transport {
     }
 
     #[test]
+    fn the_debug_bit_is_read_where_each_format_keeps_it() {
+        let mut raw_report = vec![0u8; sgx_report::SIZE];
+        raw_report[0] = 1; // not version 3: a raw report
+        let tdx = || {
+            let mut q = vec![0u8; tdx_quote::MIN_SIZE];
+            q[0] = 4;
+            q
+        };
+        // Clear, and other attribute bits (SGX INIT, TDX bit 1) set: accepted.
+        let mut init = sgx_quote();
+        init[sgx_quote::ATTRIBUTES_FLAGS.start] = 0x01;
+        let mut tdx_other = tdx();
+        tdx_other[tdx_quote::TD_ATTRIBUTES.start] = 0x02;
+        for (tee, q) in [
+            (TeeType::Sgx, sgx_quote()),
+            (TeeType::Sgx, init),
+            (TeeType::Sgx, raw_report.clone()),
+            (TeeType::Tdx, tdx()),
+            (TeeType::Tdx, tdx_other),
+            (TeeType::SevSnp, vec![0xff; 16]),
+        ] {
+            refuse_debug(tee, &q).unwrap();
+        }
+        // DEBUG set, or no room for the field: refused.
+        let mut sgx_dbg = sgx_quote();
+        sgx_dbg[sgx_quote::ATTRIBUTES_FLAGS.start] = 0x03;
+        let mut raw_dbg = raw_report;
+        raw_dbg[sgx_report::ATTRIBUTES_FLAGS.start] = 0x02;
+        let mut tdx_dbg = tdx();
+        tdx_dbg[tdx_quote::TD_ATTRIBUTES.start] = 0x01;
+        for (tee, q) in [
+            (TeeType::Sgx, sgx_dbg),
+            (TeeType::Sgx, raw_dbg),
+            (TeeType::Tdx, tdx_dbg),
+            (TeeType::Sgx, vec![3, 0, 0, 0, 0, 0]),
+            (TeeType::Tdx, vec![4; 100]),
+        ] {
+            assert!(
+                refuse_debug(tee, &q).is_err(),
+                "{tee:?} {:?}",
+                &q[..8.min(q.len())]
+            );
+        }
+    }
+
+    #[test]
+    fn a_debug_enclave_is_refused_on_a_connection_before_any_server_is_asked() {
+        let (a, hits) = serve(OK_ANSWER.to_string());
+        let der = rustls_pemfile::certs(&mut LEAF.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        let ev = |tee: &str, quote: Vec<u8>| Evidence {
+            mode: AttestationMode::Challenge,
+            tee: tee.into(),
+            quote,
+            gpu_evidence: None,
+            quote_time: String::new(),
+            context: None,
+            hctx: None,
+            client_evidence_required: false,
+            client_context: None,
+        };
+        let qv = || QuoteVerification::new(vec![server(a, None)]);
+        let mut sgx_dbg = sgx_quote();
+        sgx_dbg[sgx_quote::ATTRIBUTES_FLAGS.start] = 0x02;
+        let mut tdx_q = vec![0u8; tdx_quote::MIN_SIZE];
+        tdx_q[0] = 4;
+        let mut tdx_dbg = tdx_q.clone();
+        tdx_dbg[tdx_quote::TD_ATTRIBUTES.start] = 0x01;
+        let tdx_policy = || VerificationPolicy {
+            tee: TeeType::Tdx,
+            ..quote_policy(qv(), None)
+        };
+
+        for (e, policy) in [
+            (ev("sgx", sgx_dbg), quote_policy(qv(), None)),
+            (ev("tdx", tdx_dbg), tdx_policy()),
+        ] {
+            let err = verify_evidence_typed(&der, &e, &policy).unwrap_err();
+            assert_eq!(err.kind, VerifyErrorKind::QuoteInvalid, "{err:?}");
+            assert!(err.message.contains("debug"), "{err:?}");
+        }
+        // Without the bit the same evidence gets past the check (and fails
+        // later, on report_data: nothing here binds the leaf).
+        for (e, policy) in [
+            (ev("sgx", sgx_quote()), quote_policy(qv(), None)),
+            (ev("tdx", tdx_q), tdx_policy()),
+        ] {
+            let err = verify_evidence_typed(&der, &e, &policy).unwrap_err();
+            assert!(!err.message.contains("debug"), "{err:?}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "a server was asked");
+    }
+
+    #[test]
     fn a_relayed_quote_is_refused_before_any_server_is_asked() {
         let (a, hits) = serve(OK_ANSWER.to_string());
         let qv = || QuoteVerification::new(vec![server(a, None)]);
@@ -4270,6 +4416,8 @@ mod attestation_server_transport {
         tdx[4] = 0x81;
         let mut raw_report = sgx_quote();
         raw_report[0] = 0;
+        let mut debug = sgx_quote();
+        debug[sgx_quote::ATTRIBUTES_FLAGS.start] |= 0x02;
         let cases: Vec<(Vec<u8>, VerificationPolicy, VerifyErrorKind)> = vec![
             (
                 b"MOCK_QUOTE:x".to_vec(),
@@ -4290,6 +4438,11 @@ mod attestation_server_transport {
             (
                 sgx_quote(),
                 quote_policy(qv(), Some([0x33; 32])),
+                VerifyErrorKind::QuoteInvalid,
+            ),
+            (
+                debug,
+                quote_policy(qv(), Some([0x11; 32])),
                 VerifyErrorKind::QuoteInvalid,
             ),
             (
