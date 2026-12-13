@@ -26,7 +26,7 @@ namespace Privasys.RaTls
         public const string ConfigMerkleRoot = "1.3.6.1.4.1.65230.2.1";
         /// <summary>Egress CA Bundle Hash (1.3.6.1.4.1.65230.2.2): 32 bytes, SHA-256 of the outbound trust-anchor bundle.</summary>
         public const string EgressCAHash = "1.3.6.1.4.1.65230.2.2";
-        /// <summary>Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list.</summary>
+        /// <summary>Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list. v1 used 2.3 for the WASM apps hash; v1-table clients mislabel it.</summary>
         public const string AttestationServersHash = "1.3.6.1.4.1.65230.2.3";
         /// <summary>Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.</summary>
         public const string CombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4";

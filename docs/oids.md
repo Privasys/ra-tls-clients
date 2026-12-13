@@ -23,7 +23,7 @@ Operator-chosen inputs of the platform.
 |---|---|---|---|---|---|---|
 | `2.1` | `CONFIG_MERKLE_ROOT` | Config Merkle Root | 32 bytes, root over every configuration input of the platform | yes | yes | 1.1 |
 | `2.2` | `EGRESS_CA_HASH` | Egress CA Bundle Hash | 32 bytes, SHA-256 of the outbound trust-anchor bundle | yes | no | 2.1 |
-| `2.3` | `ATTESTATION_SERVERS_HASH` | Attestation Servers Hash | 32 bytes, SHA-256 of the sorted attestation server URL list | yes | yes | 2.7 |
+| `2.3` | `ATTESTATION_SERVERS_HASH` | Attestation Servers Hash | 32 bytes, SHA-256 of the sorted attestation server URL list. v1 used 2.3 for the WASM apps hash; v1-table clients mislabel it | yes | yes | 2.7 |
 | `2.4` | `COMBINED_WORKLOADS_HASH` | Combined Workloads Hash | 32 bytes, SHA-256 over the loaded workload set | yes | yes | 2.5 |
 | `2.5` | `IDP_HASH` | Identity Provider Hash | 32 bytes, SHA-256 of the UTF-8 issuer, one 0x0A, then the audience (no trailing newline) | yes | no | new |
 | `2.6` | `PLATFORM_CONFIG_SLOT_6_RETIRED` | Retired | retired, never reused: v1 Data Encryption Key Origin | no | no | new |

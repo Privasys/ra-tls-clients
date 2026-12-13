@@ -19,7 +19,7 @@ OID_PLATFORM_OWNER = "1.3.6.1.4.1.65230.1.4"
 OID_CONFIG_MERKLE_ROOT = "1.3.6.1.4.1.65230.2.1"
 # Egress CA Bundle Hash (1.3.6.1.4.1.65230.2.2): 32 bytes, SHA-256 of the outbound trust-anchor bundle.
 OID_EGRESS_CA_HASH = "1.3.6.1.4.1.65230.2.2"
-# Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list.
+# Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list. v1 used 2.3 for the WASM apps hash; v1-table clients mislabel it.
 OID_ATTESTATION_SERVERS_HASH = "1.3.6.1.4.1.65230.2.3"
 # Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.
 OID_COMBINED_WORKLOADS_HASH = "1.3.6.1.4.1.65230.2.4"

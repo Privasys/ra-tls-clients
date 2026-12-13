@@ -30,7 +30,7 @@ const (
 	OidConfigMerkleRoot = "1.3.6.1.4.1.65230.2.1"
 	// OidEgressCAHash is Egress CA Bundle Hash (1.3.6.1.4.1.65230.2.2): 32 bytes, SHA-256 of the outbound trust-anchor bundle.
 	OidEgressCAHash = "1.3.6.1.4.1.65230.2.2"
-	// OidAttestationServersHash is Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list.
+	// OidAttestationServersHash is Attestation Servers Hash (1.3.6.1.4.1.65230.2.3): 32 bytes, SHA-256 of the sorted attestation server URL list. v1 used 2.3 for the WASM apps hash; v1-table clients mislabel it.
 	OidAttestationServersHash = "1.3.6.1.4.1.65230.2.3"
 	// OidCombinedWorkloadsHash is Combined Workloads Hash (1.3.6.1.4.1.65230.2.4): 32 bytes, SHA-256 over the loaded workload set.
 	OidCombinedWorkloadsHash = "1.3.6.1.4.1.65230.2.4"
