@@ -59,8 +59,8 @@ pub const OID_WORKLOAD_IMAGE_REF: &str = "1.3.6.1.4.1.65230.4.3";
 pub const OID_WORKLOAD_CONFIG_MERKLE_ROOT: &str = "1.3.6.1.4.1.65230.5.1";
 /// Workload Configuration Hash (1.3.6.1.4.1.65230.5.2): 32 bytes, runtime-stamped hash of the workload configuration.
 pub const OID_WORKLOAD_CONFIGURATION_HASH: &str = "1.3.6.1.4.1.65230.5.2";
-/// Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
-pub const OID_WORKLOAD_RESERVED_5_3: &str = "1.3.6.1.4.1.65230.5.3";
+/// Workload Network Egress (1.3.6.1.4.1.65230.5.3): UTF-8 string, "proxy-only sha256:<hex>": the network confinement the runtime installed in the container’s netns and read back, never what the app claims. The hex is the SHA-256 of the normalised iptables-save read-back of the filter table (comment lines dropped, chain counters set to [0:0]), IPv4, then a NUL byte, then IPv6. Absent when the manifest asks for no confinement; a container whose rules did not install never starts. The mode asked for is also in the config Merkle root (leaf container.network). Formerly reserved.
+pub const OID_WORKLOAD_NETWORK_EGRESS: &str = "1.3.6.1.4.1.65230.5.3";
 /// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 pub const OID_WORKLOAD_APP_SLOT_1: &str = "1.3.6.1.4.1.65230.5.4.1";
 /// App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
@@ -157,7 +157,7 @@ pub const ALL_OIDS: &[OidEntry] = &[
     OidEntry { oid: OID_WORKLOAD_IMAGE_REF, name: "WORKLOAD_IMAGE_REF", label: "Workload Image Ref", category: "workload-identity", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_CONFIG_MERKLE_ROOT, name: "WORKLOAD_CONFIG_MERKLE_ROOT", label: "Workload Config Merkle Root", category: "workload-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_CONFIGURATION_HASH, name: "WORKLOAD_CONFIGURATION_HASH", label: "Workload Configuration Hash", category: "workload-configuration", reserved: false, app_defined: false },
-    OidEntry { oid: OID_WORKLOAD_RESERVED_5_3, name: "WORKLOAD_RESERVED_5_3", label: "Reserved", category: "workload-configuration", reserved: true, app_defined: false },
+    OidEntry { oid: OID_WORKLOAD_NETWORK_EGRESS, name: "WORKLOAD_NETWORK_EGRESS", label: "Workload Network Egress", category: "workload-configuration", reserved: false, app_defined: false },
     OidEntry { oid: OID_WORKLOAD_APP_SLOT_1, name: "WORKLOAD_APP_SLOT_1", label: "App-defined, meaning per app", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_APP_SLOT_2, name: "WORKLOAD_APP_SLOT_2", label: "App-defined, meaning per app", category: "workload-configuration", reserved: false, app_defined: true },
     OidEntry { oid: OID_WORKLOAD_STATEMENT_KEY_HASH, name: "WORKLOAD_STATEMENT_KEY_HASH", label: "Statement Signing Key Hash", category: "workload-configuration", reserved: false, app_defined: true },
@@ -205,7 +205,7 @@ pub fn oid_label(oid: &str) -> String {
         "1.3.6.1.4.1.65230.4.3" => "Workload Image Ref".to_string(),
         "1.3.6.1.4.1.65230.5.1" => "Workload Config Merkle Root".to_string(),
         "1.3.6.1.4.1.65230.5.2" => "Workload Configuration Hash".to_string(),
-        "1.3.6.1.4.1.65230.5.3" => "Reserved".to_string(),
+        "1.3.6.1.4.1.65230.5.3" => "Workload Network Egress".to_string(),
         "1.3.6.1.4.1.65230.5.4.1" => "App-defined, meaning per app".to_string(),
         "1.3.6.1.4.1.65230.5.4.2" => "App-defined, meaning per app".to_string(),
         "1.3.6.1.4.1.65230.5.4.3" => "Statement Signing Key Hash".to_string(),

@@ -72,8 +72,8 @@ const (
 	OidWorkloadConfigMerkleRoot = "1.3.6.1.4.1.65230.5.1"
 	// OidWorkloadConfigurationHash is Workload Configuration Hash (1.3.6.1.4.1.65230.5.2): 32 bytes, runtime-stamped hash of the workload configuration.
 	OidWorkloadConfigurationHash = "1.3.6.1.4.1.65230.5.2"
-	// OidWorkloadReserved53 is Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
-	OidWorkloadReserved53 = "1.3.6.1.4.1.65230.5.3"
+	// OidWorkloadNetworkEgress is Workload Network Egress (1.3.6.1.4.1.65230.5.3): UTF-8 string, "proxy-only sha256:<hex>": the network confinement the runtime installed in the container’s netns and read back, never what the app claims. The hex is the SHA-256 of the normalised iptables-save read-back of the filter table (comment lines dropped, chain counters set to [0:0]), IPv4, then a NUL byte, then IPv6. Absent when the manifest asks for no confinement; a container whose rules did not install never starts. The mode asked for is also in the config Merkle root (leaf container.network). Formerly reserved.
+	OidWorkloadNetworkEgress = "1.3.6.1.4.1.65230.5.3"
 	// OidWorkloadAppSlot1 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 	OidWorkloadAppSlot1 = "1.3.6.1.4.1.65230.5.4.1"
 	// OidWorkloadAppSlot2 is App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
@@ -168,7 +168,7 @@ var AllOids = []OidEntry{
 	{OID: OidWorkloadImageRef, Name: "WORKLOAD_IMAGE_REF", Label: "Workload Image Ref", Category: "workload-identity", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadConfigMerkleRoot, Name: "WORKLOAD_CONFIG_MERKLE_ROOT", Label: "Workload Config Merkle Root", Category: "workload-configuration", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadConfigurationHash, Name: "WORKLOAD_CONFIGURATION_HASH", Label: "Workload Configuration Hash", Category: "workload-configuration", Reserved: false, AppDefined: false},
-	{OID: OidWorkloadReserved53, Name: "WORKLOAD_RESERVED_5_3", Label: "Reserved", Category: "workload-configuration", Reserved: true, AppDefined: false},
+	{OID: OidWorkloadNetworkEgress, Name: "WORKLOAD_NETWORK_EGRESS", Label: "Workload Network Egress", Category: "workload-configuration", Reserved: false, AppDefined: false},
 	{OID: OidWorkloadAppSlot1, Name: "WORKLOAD_APP_SLOT_1", Label: "App-defined, meaning per app", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadAppSlot2, Name: "WORKLOAD_APP_SLOT_2", Label: "App-defined, meaning per app", Category: "workload-configuration", Reserved: false, AppDefined: true},
 	{OID: OidWorkloadStatementKeyHash, Name: "WORKLOAD_STATEMENT_KEY_HASH", Label: "Statement Signing Key Hash", Category: "workload-configuration", Reserved: false, AppDefined: true},
@@ -240,7 +240,7 @@ func OidLabel(oid string) string {
 	case "1.3.6.1.4.1.65230.5.2":
 		return "Workload Configuration Hash"
 	case "1.3.6.1.4.1.65230.5.3":
-		return "Reserved"
+		return "Workload Network Egress"
 	case "1.3.6.1.4.1.65230.5.4.1":
 		return "App-defined, meaning per app"
 	case "1.3.6.1.4.1.65230.5.4.2":

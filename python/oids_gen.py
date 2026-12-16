@@ -49,8 +49,8 @@ OID_WORKLOAD_IMAGE_REF = "1.3.6.1.4.1.65230.4.3"
 OID_WORKLOAD_CONFIG_MERKLE_ROOT = "1.3.6.1.4.1.65230.5.1"
 # Workload Configuration Hash (1.3.6.1.4.1.65230.5.2): 32 bytes, runtime-stamped hash of the workload configuration.
 OID_WORKLOAD_CONFIGURATION_HASH = "1.3.6.1.4.1.65230.5.2"
-# Reserved (1.3.6.1.4.1.65230.5.3): reserved. Reserved, never emitted.
-OID_WORKLOAD_RESERVED_5_3 = "1.3.6.1.4.1.65230.5.3"
+# Workload Network Egress (1.3.6.1.4.1.65230.5.3): UTF-8 string, "proxy-only sha256:<hex>": the network confinement the runtime installed in the container’s netns and read back, never what the app claims. The hex is the SHA-256 of the normalised iptables-save read-back of the filter table (comment lines dropped, chain counters set to [0:0]), IPv4, then a NUL byte, then IPv6. Absent when the manifest asks for no confinement; a container whose rules did not install never starts. The mode asked for is also in the config Merkle root (leaf container.network). Formerly reserved.
+OID_WORKLOAD_NETWORK_EGRESS = "1.3.6.1.4.1.65230.5.3"
 # App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.1): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
 OID_WORKLOAD_APP_SLOT_1 = "1.3.6.1.4.1.65230.5.4.1"
 # App-defined, meaning per app (1.3.6.1.4.1.65230.5.4.2): app-defined (SDK set-attestation-extension), 32 bytes; its meaning differs from app to app (in use with different meanings by the Attribute Verifier, the Identity Verifier and the platform monitor), so a reader that acts on it must first key on the app id (4.1).
@@ -128,7 +128,7 @@ ALL_OIDS = [
     {"oid": OID_WORKLOAD_IMAGE_REF, "name": "WORKLOAD_IMAGE_REF", "label": "Workload Image Ref", "category": "workload-identity", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_CONFIG_MERKLE_ROOT, "name": "WORKLOAD_CONFIG_MERKLE_ROOT", "label": "Workload Config Merkle Root", "category": "workload-configuration", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_CONFIGURATION_HASH, "name": "WORKLOAD_CONFIGURATION_HASH", "label": "Workload Configuration Hash", "category": "workload-configuration", "reserved": False, "app_defined": False},
-    {"oid": OID_WORKLOAD_RESERVED_5_3, "name": "WORKLOAD_RESERVED_5_3", "label": "Reserved", "category": "workload-configuration", "reserved": True, "app_defined": False},
+    {"oid": OID_WORKLOAD_NETWORK_EGRESS, "name": "WORKLOAD_NETWORK_EGRESS", "label": "Workload Network Egress", "category": "workload-configuration", "reserved": False, "app_defined": False},
     {"oid": OID_WORKLOAD_APP_SLOT_1, "name": "WORKLOAD_APP_SLOT_1", "label": "App-defined, meaning per app", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_WORKLOAD_APP_SLOT_2, "name": "WORKLOAD_APP_SLOT_2", "label": "App-defined, meaning per app", "category": "workload-configuration", "reserved": False, "app_defined": True},
     {"oid": OID_WORKLOAD_STATEMENT_KEY_HASH, "name": "WORKLOAD_STATEMENT_KEY_HASH", "label": "Statement Signing Key Hash", "category": "workload-configuration", "reserved": False, "app_defined": True},
@@ -174,7 +174,7 @@ OID_LABELS = {
     "1.3.6.1.4.1.65230.4.3": "Workload Image Ref",
     "1.3.6.1.4.1.65230.5.1": "Workload Config Merkle Root",
     "1.3.6.1.4.1.65230.5.2": "Workload Configuration Hash",
-    "1.3.6.1.4.1.65230.5.3": "Reserved",
+    "1.3.6.1.4.1.65230.5.3": "Workload Network Egress",
     "1.3.6.1.4.1.65230.5.4.1": "App-defined, meaning per app",
     "1.3.6.1.4.1.65230.5.4.2": "App-defined, meaning per app",
     "1.3.6.1.4.1.65230.5.4.3": "Statement Signing Key Hash",
