@@ -47,7 +47,10 @@ import {
   leafId,
   parseAttestResponse,
   parsePemCertificates,
+  privasysDevelopmentTrustAnchors,
   privasysTrustAnchors,
+  TestPlatformError,
+  type AnchorSets,
   publicTrustRoots,
   quoteReportData,
   refuseDebug,
@@ -589,7 +592,9 @@ describe("fleet chain", () => {
     assert.throws(() => verifyFleetChain([leafDer], rootAnchor, NOW), /does not reach a trusted Privasys fleet anchor/);
   });
   test("the embedded Privasys anchors do not accept the test chain", () => {
-    assert.equal(privasysTrustAnchors().length, 2);
+    const fingerprints = (l: crypto.X509Certificate[]) => l.map((c) => c.fingerprint256.replaceAll(":", "").toLowerCase());
+    assert.deepEqual(fingerprints(privasysTrustAnchors()), ["d716dee7cf4b779c2cc8d4ee3496f40edb4ace1bc114dc304f6152333fb372a4"]);
+    assert.deepEqual(fingerprints(privasysDevelopmentTrustAnchors()), ["cd86514f1aeade29d1121f44bcf21650c6a9a9d1e203606f69865b1e2149009b"]);
     assert.throws(() => verifyFleetChain([leafDer, intDer, rootDer], privasysTrustAnchors(), NOW), /does not reach/);
   });
   test("validity is enforced", () => {
@@ -1408,5 +1413,94 @@ describe("key exchange", () => {
 
   test("require_hybrid on a Node without the group refuses before dialling", { skip: hasHybrid && "this Node has the group" }, () => {
     assert.throws(() => new RaTlsClient("127.0.0.1", 1, { keyExchange: KeyExchange.RequireHybrid }), /OpenSSL 3\.5/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+//  Production only by default, the test platform by option
+// ---------------------------------------------------------------------------
+
+/** A client whose embedded anchors are the given ones. */
+class ClientWithAnchors extends RaTlsClient {
+  private readonly sets: AnchorSets;
+  constructor(port: number, opts: RaTlsClientOptions, sets: AnchorSets) {
+    super("127.0.0.1", port, { attestation: AttestationMode.Deterministic, ...opts });
+    this.sets = sets;
+  }
+  protected override anchorSets(): AnchorSets { return this.sets; }
+}
+
+describe("development fleet", () => {
+  const testCa = parsePemCertificates(TEST_INT_PEM);
+  // Another CA with the name of the test intermediate and its own key.
+  const renewed = parsePemCertificates(fs.readFileSync(new URL("../rust/tests/certs/test-intermediate-renewed.pem", import.meta.url)));
+  const production: AnchorSets = { production: testCa, development: privasysDevelopmentTrustAnchors() };
+  const testPlatform: AnchorSets = { production: privasysTrustAnchors(), development: testCa };
+
+  test("production only by default, both with the option", async () => {
+    const srv = await startMockServer();
+    try {
+      for (const trust of [TrustMode.Auto, TrustMode.Fleet]) {
+        for (const [sets, acceptDevelopmentFleet] of [[production, false], [production, true], [testPlatform, true]] as const) {
+          const c = new ClientWithAnchors(srv.port, { trust, acceptDevelopmentFleet }, sets);
+          await c.connect();
+          assert.equal(c.testPlatformAccepted, acceptDevelopmentFleet);
+          assert.equal(c.inspectCertificate().testPlatformAccepted, acceptDevelopmentFleet);
+          assert.equal((await c.verifyCertificate(loopbackPolicy)).testPlatformAccepted, acceptDevelopmentFleet);
+          c.close();
+        }
+        const before = srv.paths.length;
+        for (const opts of [{ trust }, { trust, acceptDevelopmentFleet: false }]) {
+          await assert.rejects(new ClientWithAnchors(srv.port, opts, testPlatform).connect(), (e: unknown) =>
+            e instanceof TestPlatformError &&
+            e.message === "RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set acceptDevelopmentFleet.");
+        }
+        assert.equal(srv.paths.length, before, "something was sent to the refused server");
+      }
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("a chain of neither platform, or under an own CA, keeps the ordinary error", async () => {
+    const srv = await startMockServer();
+    try {
+      const cases: [RaTlsClientOptions, AnchorSets][] = [
+        [{}, { production: privasysTrustAnchors(), development: privasysDevelopmentTrustAnchors() }],
+        [{ acceptDevelopmentFleet: true }, { production: privasysTrustAnchors(), development: privasysDevelopmentTrustAnchors() }],
+        [{ caCert: Buffer.from(renewed[0].toString()) }, testPlatform],
+      ];
+      for (const [opts, sets] of cases) {
+        await assert.rejects(new ClientWithAnchors(srv.port, opts, sets).connect(), (e: unknown) =>
+          !(e instanceof TestPlatformError) && /does not reach a trusted Privasys fleet anchor/.test((e as Error).message));
+      }
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("two development CAs with the same name are both accepted; the name alone is not enough", async () => {
+    assert.equal(renewed[0].subject, testCa[0].subject);
+    const srv = await startMockServer();
+    try {
+      for (const development of [[...testCa, ...renewed], [...renewed, ...testCa]]) {
+        const sets = { production: privasysTrustAnchors(), development };
+        const c = new ClientWithAnchors(srv.port, { acceptDevelopmentFleet: true }, sets);
+        await c.connect();
+        c.close();
+        await assert.rejects(new ClientWithAnchors(srv.port, {}, sets).connect(), TestPlatformError);
+      }
+      const other = { production: privasysTrustAnchors(), development: renewed };
+      await assert.rejects(new ClientWithAnchors(srv.port, { acceptDevelopmentFleet: true }, other).connect(), /does not reach/);
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("a value or a combination that makes no sense is refused when the client is made", () => {
+    const refused = (opts: RaTlsClientOptions, says: RegExp) => assert.throws(() => new RaTlsClient("127.0.0.1", 1, opts), says);
+    refused({ acceptDevelopmentFleet: true, caCert: Buffer.from(TEST_INT_PEM) }, /acceptDevelopmentFleet .*caCert/);
+    refused({ acceptDevelopmentFleet: true, attestation: AttestationMode.None, trust: TrustMode.Public }, /acceptDevelopmentFleet/);
+    refused({ acceptDevelopmentFleet: "true" as unknown as boolean }, /must be true or false/);
   });
 });

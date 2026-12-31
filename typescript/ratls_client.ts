@@ -995,6 +995,8 @@ export interface CertInfo {
   gpuEvidence?: Buffer;
   /** Mode the evidence was obtained in; "none" when the connection carries no evidence. */
   attestation: AttestationMode;
+  /** The connection was opened with acceptDevelopmentFleet; see RaTlsClient.testPlatformAccepted. */
+  testPlatformAccepted?: boolean;
   /** Full evidence record after verifyEvidence succeeded. */
   evidence?: Evidence;
   /** Privasys-arc extensions found in the certificate. */
@@ -1098,7 +1100,10 @@ IDO6Kd6Oajs9XXnRz7OKtlCNrJ7phZNIYFN6zPOqMxgB
 -----END CERTIFICATE-----
 `;
 
-/** Privasys development intermediate CA (dev fleet). */
+/**
+ * The development intermediate CAs in use. Several may follow each other
+ * while one replaces another; they are told apart by key, never by name.
+ */
 export const PRIVASYS_INTERMEDIATE_CA_DEV_PEM = `-----BEGIN CERTIFICATE-----
 MIICdTCCAhqgAwIBAgIUJ/m03RGr3dAeXDmZ1C4izRK0SGAwCgYIKoZIzj0EAwIw
 gYExCzAJBgNVBAYTAlVLMRcwFQYDVQQIDA5Vbml0ZWQgS2luZ2RvbTEPMA0GA1UE
@@ -1124,9 +1129,39 @@ export function parsePemCertificates(pem: string | Buffer): crypto.X509Certifica
   return blocks.map((b) => new crypto.X509Certificate(b));
 }
 
-/** The embedded Privasys production and development intermediate CAs. */
+/**
+ * The embedded Privasys production intermediate CA: the default anchors of a
+ * connection. The test platform's machines do not chain to it; see
+ * privasysDevelopmentTrustAnchors.
+ */
 export function privasysTrustAnchors(): crypto.X509Certificate[] {
-  return parsePemCertificates(PRIVASYS_INTERMEDIATE_CA_PEM + PRIVASYS_INTERMEDIATE_CA_DEV_PEM);
+  return parsePemCertificates(PRIVASYS_INTERMEDIATE_CA_PEM);
+}
+
+/**
+ * The embedded intermediate CAs of the Privasys test platform, and only
+ * those. A connection accepts them, in addition to production, with
+ * RaTlsClientOptions.acceptDevelopmentFleet.
+ */
+export function privasysDevelopmentTrustAnchors(): crypto.X509Certificate[] {
+  return parsePemCertificates(PRIVASYS_INTERMEDIATE_CA_DEV_PEM);
+}
+
+/**
+ * The server belongs to the Privasys test platform and the client accepts
+ * production only. Nothing was sent to it.
+ */
+export class TestPlatformError extends Error {
+  constructor() {
+    super("RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set acceptDevelopmentFleet.");
+    this.name = "TestPlatformError";
+  }
+}
+
+/** The anchors a connection chooses from. */
+export interface AnchorSets {
+  production: crypto.X509Certificate[];
+  development: crypto.X509Certificate[];
 }
 
 function certValidAt(c: crypto.X509Certificate, now: Date): boolean {
@@ -1141,6 +1176,12 @@ function certValidAt(c: crypto.X509Certificate, now: Date): boolean {
  */
 export function verifyFleetChain(chain: Buffer[], anchors: crypto.X509Certificate[], now: Date = new Date()): void {
   verifyChainToAnchors(chain, anchors, now, "a trusted Privasys fleet anchor");
+}
+
+/** Whether the chain reaches one of the anchors, to word a refusal. */
+function reaches(chain: Buffer[], anchors: crypto.X509Certificate[]): boolean {
+  if (anchors.length === 0) return false;
+  try { verifyFleetChain(chain, anchors); return true; } catch { return false; }
 }
 
 /** The path walk shared by the fleet and the public verifiers; `what` names the anchor set in the error. */
@@ -1601,11 +1642,21 @@ function parseHttpResponse(buf: Buffer): { value: HttpResponse; consumed: number
 export interface RaTlsClientOptions {
   /**
    * Fleet trust anchors for the server chain: a path to a PEM file, or PEM
-   * contents as a Buffer. Default: the embedded Privasys intermediates
-   * (production and development). Always used fleet-style (no hostname
-   * check); never combined with trust Public.
+   * contents as a Buffer. Default: the embedded Privasys production
+   * intermediate. Always used fleet-style (no hostname check); never combined
+   * with trust Public.
    */
   caCert?: string | Buffer;
+  /**
+   * Accept the machines of the Privasys test platform in addition to
+   * production. The default is production only: a server of the test platform
+   * is refused with TestPlatformError. It widens the chain check and nothing
+   * else: a policy still refuses development images unless it allows them. It
+   * cannot be combined with caCert or trust Public. Only the caller's code
+   * sets it: the library reads it from no environment variable and from
+   * nothing a server sends.
+   */
+  acceptDevelopmentFleet?: boolean;
   /**
    * Which verifier the server chain must satisfy (default Auto): Fleet, Public
    * or Auto, see TrustMode. Public requires attestation None and no caCert.
@@ -1657,6 +1708,7 @@ export class RaTlsClient {
   private readonly opts: RaTlsClientOptions;
   private readonly mode: AttestationMode;
   private readonly trust: TrustMode;
+  private readonly acceptDevelopmentFleet: boolean;
   private readonly framing: Framing;
   private readonly timeout: number;
   private sock?: tls.TLSSocket;
@@ -1698,7 +1750,20 @@ export class RaTlsClient {
       }
       if (opts.caCert !== undefined) throw new Error('ratls: options.caCert is a fleet anchor and cannot be combined with options.trust "public"');
     }
+    if (opts.acceptDevelopmentFleet !== undefined && typeof opts.acceptDevelopmentFleet !== "boolean") {
+      throw new Error("ratls: options.acceptDevelopmentFleet must be true or false");
+    }
+    if (opts.acceptDevelopmentFleet) {
+      if (opts.caCert !== undefined) throw new Error("ratls: options.acceptDevelopmentFleet cannot be combined with options.caCert, which replaces the Privasys anchors");
+      if (trust === TrustMode.Public) throw new Error('ratls: options.acceptDevelopmentFleet cannot be combined with options.trust "public", which accepts no Privasys anchor');
+    }
+    this.acceptDevelopmentFleet = opts.acceptDevelopmentFleet === true;
     this.trust = trust;
+  }
+
+  /** The embedded anchors. The tests put their own CAs here. */
+  protected anchorSets(): AnchorSets {
+    return { production: privasysTrustAnchors(), development: privasysDevelopmentTrustAnchors() };
   }
 
   /**
@@ -1717,9 +1782,14 @@ export class RaTlsClient {
     const publicOnly = this.trust === TrustMode.Public;
     const fleetOnly = this.trust === TrustMode.Fleet || this.mode !== AttestationMode.None;
     let anchors: crypto.X509Certificate[] = [];
+    // Set when the connection does not accept the test platform, only so that
+    // a refusal can say so; these never make a chain acceptable.
+    let testPlatform: crypto.X509Certificate[] = [];
     if (!publicOnly) {
+      const sets = this.anchorSets();
+      if (this.opts.caCert === undefined && !this.acceptDevelopmentFleet) testPlatform = sets.development;
       anchors = this.opts.caCert === undefined
-        ? privasysTrustAnchors()
+        ? [...sets.production, ...(this.acceptDevelopmentFleet ? sets.development : [])]
         : parsePemCertificates(typeof this.opts.caCert === "string" ? fs.readFileSync(this.opts.caCert) : this.opts.caCert);
       if (anchors.length === 0) throw new Error("RA-TLS: no PEM certificate in the CA option");
     }
@@ -1772,7 +1842,7 @@ export class RaTlsClient {
     }
 
     try {
-      this.resolvedTrust = publicOnly ? TrustMode.Public : this.verifyTrust(anchors, fleetOnly);
+      this.resolvedTrust = publicOnly ? TrustMode.Public : this.verifyTrust(anchors, testPlatform, fleetOnly);
       await this.attest(this.mode);
     } catch (e) {
       this.close();
@@ -1781,11 +1851,12 @@ export class RaTlsClient {
   }
 
   /** The chain check after the handshake: fleet first, then public when Auto allows it. */
-  private verifyTrust(anchors: crypto.X509Certificate[], fleetOnly: boolean): ResolvedTrust {
+  private verifyTrust(anchors: crypto.X509Certificate[], testPlatform: crypto.X509Certificate[], fleetOnly: boolean): ResolvedTrust {
     try {
       verifyFleetChain(this.peerChain, anchors);
       return TrustMode.Fleet;
     } catch (fleetErr) {
+      if (reaches(this.peerChain, testPlatform)) throw new TestPlatformError();
       if (fleetOnly) throw fleetErr;
       const identity = this.opts.serverName ?? this.host;
       try {
@@ -1812,6 +1883,15 @@ export class RaTlsClient {
   get socket(): tls.TLSSocket {
     if (!this.sock) throw new Error("Not connected");
     return this.sock;
+  }
+
+  /**
+   * Whether this connection was opened with acceptDevelopmentFleet, so that a
+   * service that has it on by mistake can be found. It says what the client
+   * accepts, not where the server is.
+   */
+  get testPlatformAccepted(): boolean {
+    return this.acceptDevelopmentFleet;
   }
 
   /** Bytes read from the socket but not yet consumed by a response. */
@@ -1889,6 +1969,7 @@ export class RaTlsClient {
   inspectCertificate(): CertInfo {
     if (this.peerChain.length === 0) throw new Error("Not connected");
     const info = inspectDerCertificate(this.peerChain[0]);
+    info.testPlatformAccepted = this.acceptDevelopmentFleet;
     if (this.ev) {
       info.quote = quoteInfoOf(this.ev);
       info.gpuEvidence = this.ev.gpuEvidence;
@@ -1906,8 +1987,11 @@ export class RaTlsClient {
   async verifyCertificate(policy: VerificationPolicy): Promise<CertInfo> {
     if (this.peerChain.length === 0) throw new Error("no peer certificate");
     this.lastPolicy = policy;
-    if (this.mode === AttestationMode.None) return verifyCertificateExtensions(this.peerChain[0], policy);
-    return verifyEvidence(this.peerChain[0], this.ev, policy);
+    const info = this.mode === AttestationMode.None
+      ? verifyCertificateExtensions(this.peerChain[0], policy)
+      : await verifyEvidence(this.peerChain[0], this.ev, policy);
+    info.testPlatformAccepted = this.acceptDevelopmentFleet;
+    return info;
   }
 
   /**
@@ -2131,6 +2215,7 @@ export function printCertInfo(info: CertInfo): void {
   console.log(`  Valid To     : ${info.validTo}`);
   console.log(`  Pubkey SHA256: ${info.pubkeySha256}`);
   console.log(`  Attestation  : ${info.attestation}${info.v1Leaf ? " (v1 leaf, rejected by a v2 verifier)" : ""}`);
+  if (info.testPlatformAccepted) console.log("  Test platform accepted");
 
   if (info.quote) {
     const q = info.quote;
