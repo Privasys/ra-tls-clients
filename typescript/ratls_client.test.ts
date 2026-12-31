@@ -808,6 +808,7 @@ interface MockServer {
   lastTag: string;
   presentOk: boolean;
   /** Every HTTP request path received, in order. */
+  servername?: string | false | null;
   paths: string[];
 }
 
@@ -845,6 +846,7 @@ async function startMockServer(opts: MockOptions = {}): Promise<MockServer> {
     ca: [TEST_ROOT_PEM, TEST_INT_PEM],
   }, (sock) => {
     sockets.add(sock);
+    state.servername = sock.servername;
     sock.on("close", () => sockets.delete(sock));
     let buf = Buffer.alloc(0);
     let tag = "none";
@@ -1204,6 +1206,25 @@ describe("loopback", () => {
         }
       }
       assert.equal(srv.paths.length, 0);
+    } finally {
+      srv.close();
+    }
+  });
+
+  test("the server name is serverName, else the host, and never an IP address", async () => {
+    const srv = await startMockServer();
+    try {
+      for (const [host, serverName, sent] of [
+        ["localhost", undefined, "localhost"],
+        ["localhost", "app.example", "app.example"],
+        ["127.0.0.1", "app.example", "app.example"],
+        ["127.0.0.1", undefined, false],
+      ] as const) {
+        const c = new RaTlsClient(host, srv.port, { caCert: Buffer.from(TEST_INT_PEM), serverName });
+        await c.connect();
+        assert.equal(srv.servername, sent);
+        c.close();
+      }
     } finally {
       srv.close();
     }

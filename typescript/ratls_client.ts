@@ -1699,7 +1699,8 @@ export interface RaTlsClientOptions {
   keyExchange?: KeyExchange;
   /**
    * TLS SNI, so the enclave serves the per-workload certificate with the
-   * workload OIDs. Also the Host header of the attest request.
+   * workload OIDs. Also the Host header of the attest request. Default: the
+   * host, sent in the handshake unless it is an IP address.
    */
   serverName?: string;
   /** What to ask the server for after the handshake (default Challenge). */
@@ -1825,7 +1826,10 @@ export class RaTlsClient {
     };
     if (publicOnly && sets.publicRoots) options.ca = sets.publicRoots;
     if (!publicOnly) options.checkServerIdentity = () => undefined;
-    if (this.opts.serverName) options.servername = this.opts.serverName;
+    // Node sends no server name unless told to, and a host behind a name-based
+    // front refuses that. An IP address is never sent as a name.
+    const sni = this.opts.serverName ?? (net.isIP(this.host) ? undefined : this.host);
+    if (sni) options.servername = sni;
     if (this.opts.keyExchangeGroups) options.ecdhCurve = this.opts.keyExchangeGroups;
     const requireHybrid = this.keyExchange === KeyExchange.RequireHybrid;
     if (requireHybrid) options.ecdhCurve = HYBRID_KEY_EXCHANGE_GROUP;
