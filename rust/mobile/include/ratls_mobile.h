@@ -21,7 +21,7 @@ extern "C" {
 ///
 /// @param host         Hostname or IP (null-terminated UTF-8).
 /// @param port         TCP port number.
-/// @param ca_cert_path Optional path to a CA PEM file (NULL to skip CA verification).
+/// @param ca_cert_path Optional path to a CA PEM file (NULL for the Privasys production CA).
 /// @return             JSON string — call ratls_free_string() when done.
 ///
 /// Success: { "valid": true, "tee_type": "sgx"|"tdx", "mrenclave": "hex", ... }
@@ -35,6 +35,7 @@ char *ratls_inspect(const char *host, uint16_t port, const char *ca_cert_path);
 ///                     post-quantum group X25519MLKEM768 is offered; a server without it
 ///                     fails with the error kind "classical_key_exchange" (terminal: never
 ///                     retried with "prefer").
+///                     "accept_development_fleet": true | false is as in ratls_verify.
 /// @return             As ratls_inspect; the result names the group in "key_exchange_group".
 char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_path,
                          const char *options_json);
@@ -43,7 +44,7 @@ char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_pa
 ///
 /// @param host         Hostname or IP (null-terminated UTF-8).
 /// @param port         TCP port number.
-/// @param ca_cert_path Optional path to a CA PEM file (NULL to skip CA verification).
+/// @param ca_cert_path Optional path to a CA PEM file (NULL for the Privasys production CA).
 /// @param policy_json  JSON-encoded VerificationPolicy (null-terminated).
 /// @return             JSON string — call ratls_free_string() when done.
 ///
@@ -68,6 +69,15 @@ char *ratls_inspect_with(const char *host, uint16_t port, const char *ca_cert_pa
 ///                                                              "require_hybrid" a server without
 ///                                                              X25519MLKEM768 fails with kind
 ///                                                              "classical_key_exchange", terminal)
+///   - "accept_development_fleet": true | false                (default false: a server of the
+///                                                              Privasys test platform fails with
+///                                                              kind "test_platform" before
+///                                                              anything is sent. true accepts it
+///                                                              as well as production, and the
+///                                                              result has
+///                                                              "test_platform_accepted": true.
+///                                                              The caller decides it, never a
+///                                                              server. Not with ca_cert_path)
 ///
 /// Every attestation server must confirm the quote; every error kind refuses the connection.
 ///
@@ -105,7 +115,7 @@ char *ratls_verify_quote(const char *request_json);
 ///
 /// @param host         Hostname or IP (null-terminated UTF-8).
 /// @param port         TCP port number.
-/// @param ca_cert_path Optional path to a CA PEM file (NULL to skip CA verification).
+/// @param ca_cert_path Optional path to a CA PEM file (NULL for the Privasys production CA).
 /// @param path         HTTP path (e.g. "/fido2/register/begin").
 /// @param body         JSON request body (null-terminated UTF-8).
 /// @param headers_json Optional JSON object of extra request headers
@@ -124,7 +134,7 @@ char *ratls_post(const char *host, uint16_t port, const char *ca_cert_path,
 ///                     Empty or NULL defaults to "POST".
 /// @param host         Hostname or IP (null-terminated UTF-8).
 /// @param port         TCP port number.
-/// @param ca_cert_path Optional path to a CA PEM file (NULL to skip CA verification).
+/// @param ca_cert_path Optional path to a CA PEM file (NULL for the Privasys production CA).
 /// @param path         HTTP path (e.g. "/tools/list_root").
 /// @param body         Request body (null-terminated UTF-8). Empty or NULL sends
 ///                     no body — correct for GET/DELETE.
@@ -148,8 +158,9 @@ char *ratls_request(const char *method, const char *host, uint16_t port,
 ///                     that is not an enclave is reached with {"attestation": "none",
 ///                     "trust": "public"}: an ordinary TLS connection verified against the
 ///                     public PKI, no evidence exchange.
-///                     "key_exchange": "prefer" | "require_hybrid" is as in ratls_verify;
-///                     the result names the group in "key_exchange_group".
+///                     "key_exchange": "prefer" | "require_hybrid" and
+///                     "accept_development_fleet": true | false are as in ratls_verify; the
+///                     result names the group in "key_exchange_group".
 char *ratls_request_with(const char *method, const char *host, uint16_t port,
                          const char *ca_cert_path, const char *path, const char *body,
                          const char *headers_json, const char *options_json);

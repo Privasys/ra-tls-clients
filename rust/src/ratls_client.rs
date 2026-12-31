@@ -688,6 +688,10 @@ pub struct CertInfo {
     /// The mode the evidence was obtained in; `None` when the connection
     /// carries no evidence.
     pub attestation: AttestationMode,
+    /// The connection was opened with
+    /// [`ConnectOptions::accept_development_fleet`]; see
+    /// [`RaTlsClient::test_platform_accepted`].
+    pub test_platform_accepted: bool,
     /// The full evidence record after verification succeeded.
     pub evidence: Option<Evidence>,
     /// Privasys configuration OIDs found in the certificate.
@@ -712,6 +716,7 @@ impl CertInfo {
             quote: None,
             gpu_evidence: None,
             attestation: AttestationMode::None,
+            test_platform_accepted: false,
             evidence: None,
             custom_oids: Vec::new(),
             quote_verification: None,
@@ -2032,8 +2037,9 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 /// Every enclave enrolled on the Privasys platform serves an RA-TLS leaf
 /// issued by the Privasys Intermediate CA of its environment (production or
 /// development), staged into the enclave at approval time. Requiring the
-/// presented chain to reach one of these anchors confines acceptance to
-/// enclaves Privasys provisioned: a genuine TEE elsewhere running the same
+/// presented chain to reach a production anchor (or, with
+/// [`ConnectOptions::accept_development_fleet`], a development one) confines
+/// acceptance to enclaves Privasys provisioned: a genuine TEE elsewhere running the same
 /// measured image, or one whose attestation key has leaked, cannot present
 /// a leaf that chains here. The quote checks (measurements, OIDs,
 /// `report_data` binding) are unchanged; the chain check is a
@@ -2051,12 +2057,16 @@ pub mod fleet {
     use rustls::client::WebPkiServerVerifier;
     use rustls::crypto::aws_lc_rs::default_provider;
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-    use rustls::{CertificateError, DigitallySignedStruct, Error, RootCertStore, SignatureScheme};
+    use rustls::{
+        CertificateError, DigitallySignedStruct, Error, OtherError, RootCertStore, SignatureScheme,
+    };
 
     /// Privasys production intermediate CA (PEM).
     pub const PRIVASYS_INTERMEDIATE_CA_PEM: &str =
         include_str!("anchors/privasys-intermediate-ca.pem");
-    /// Privasys development intermediate CA (PEM).
+    /// The development intermediate CAs in use (PEM). Several may follow each
+    /// other while one replaces another; they are told apart by key, never by
+    /// name.
     pub const PRIVASYS_INTERMEDIATE_CA_DEV_PEM: &str =
         include_str!("anchors/privasys-intermediate-ca-dev.pem");
 
@@ -2073,13 +2083,68 @@ pub mod fleet {
         Ok(n)
     }
 
-    /// The embedded Privasys trust anchors (production and development
-    /// intermediate CAs).
+    /// The embedded Privasys production intermediate CA: the default anchors of
+    /// a connection. The test platform's machines do not chain to it; see
+    /// [`privasys_development_trust_anchors`].
     pub fn privasys_trust_anchors() -> io::Result<Arc<RootCertStore>> {
+        anchors_of(&[PRIVASYS_INTERMEDIATE_CA_PEM])
+    }
+
+    /// The embedded intermediate CAs of the Privasys test platform, and only
+    /// those. A connection accepts them, in addition to production, with
+    /// [`super::ConnectOptions::accept_development_fleet`].
+    pub fn privasys_development_trust_anchors() -> io::Result<Arc<RootCertStore>> {
+        anchors_of(&[PRIVASYS_INTERMEDIATE_CA_DEV_PEM])
+    }
+
+    fn anchors_of(pems: &[&str]) -> io::Result<Arc<RootCertStore>> {
         let mut store = RootCertStore::empty();
-        add_pem(&mut store, PRIVASYS_INTERMEDIATE_CA_PEM.as_bytes())?;
-        add_pem(&mut store, PRIVASYS_INTERMEDIATE_CA_DEV_PEM.as_bytes())?;
+        for pem in pems {
+            if add_pem(&mut store, pem.as_bytes())? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "an embedded Privasys trust anchor is not a PEM certificate",
+                ));
+            }
+        }
         Ok(Arc::new(store))
+    }
+
+    /// The anchors a connection chooses from. The tests use their own.
+    pub(crate) struct AnchorSets {
+        pub production: String,
+        pub development: String,
+    }
+
+    impl AnchorSets {
+        pub fn embedded() -> Self {
+            Self {
+                production: PRIVASYS_INTERMEDIATE_CA_PEM.into(),
+                development: PRIVASYS_INTERMEDIATE_CA_DEV_PEM.into(),
+            }
+        }
+    }
+
+    /// The fleet check of a connection: the caller's CA file, else production,
+    /// with the test platform when the caller accepts it. A chain that the
+    /// default refuses and that is the test platform's fails with
+    /// [`super::TestPlatform`].
+    pub(crate) fn fleet_verifier(
+        ca_file: Option<&str>,
+        accept_development_fleet: bool,
+        sets: &AnchorSets,
+    ) -> io::Result<FleetVerifier> {
+        if let Some(path) = ca_file {
+            return FleetVerifier::new(trust_anchors_from_file(path)?);
+        }
+        if accept_development_fleet {
+            return FleetVerifier::new(anchors_of(&[&sets.production, &sets.development])?);
+        }
+        let mut v = FleetVerifier::new(anchors_of(&[&sets.production])?)?;
+        v.test_platform = Some(Box::new(FleetVerifier::new(anchors_of(&[
+            &sets.development
+        ])?)?));
+        Ok(v)
     }
 
     /// Trust anchors from a PEM file (every certificate in the file, root or
@@ -2102,6 +2167,10 @@ pub mod fleet {
     #[derive(Debug)]
     pub struct FleetVerifier {
         inner: Arc<WebPkiServerVerifier>,
+        /// The test platform's anchors, when this verifier does not accept
+        /// them: only so that a refusal can say so. They never make a chain
+        /// acceptable.
+        test_platform: Option<Box<FleetVerifier>>,
     }
 
     impl FleetVerifier {
@@ -2110,7 +2179,25 @@ pub mod fleet {
                 WebPkiServerVerifier::builder_with_provider(anchors, Arc::new(default_provider()))
                     .build()
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{:?}", e)))?;
-            Ok(Self { inner })
+            Ok(Self {
+                inner,
+                test_platform: None,
+            })
+        }
+    }
+
+    /// A refusal of ours as the handshake's error; [`refused_as`] finds it.
+    fn refusal<E: std::error::Error + Send + Sync + 'static>(e: E) -> Error {
+        Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(e))))
+    }
+
+    /// Whether a failed handshake was refused with `E` by a verifier here.
+    pub(crate) fn refused_as<E: std::error::Error + 'static>(e: &io::Error) -> bool {
+        match e.get_ref().and_then(|i| i.downcast_ref::<Error>()) {
+            Some(Error::InvalidCertificate(CertificateError::Other(OtherError(inner)))) => {
+                inner.is::<E>()
+            }
+            _ => false,
         }
     }
 
@@ -2135,7 +2222,22 @@ pub mod fleet {
                     CertificateError::NotValidForName
                     | CertificateError::NotValidForNameContext { .. },
                 )) => Ok(ServerCertVerified::assertion()),
-                Err(e) => Err(e),
+                Err(e) => {
+                    let test_platform = self.test_platform.as_ref().map_or(false, |v| {
+                        v.verify_server_cert(
+                            end_entity,
+                            intermediates,
+                            server_name,
+                            ocsp_response,
+                            now,
+                        )
+                        .is_ok()
+                    });
+                    if test_platform {
+                        return Err(refusal(super::TestPlatform));
+                    }
+                    Err(e)
+                }
             }
         }
 
@@ -2256,10 +2358,38 @@ pub mod fleet {
         use super::*;
 
         #[test]
-        fn embedded_anchors_are_the_two_privasys_intermediates() {
-            let store = privasys_trust_anchors().expect("embedded anchors parse");
-            assert_eq!(store.len(), 2);
-            FleetVerifier::new(store).expect("verifier builds from the anchors");
+        fn embedded_anchors_by_fingerprint() {
+            for (pem, set, want) in [
+                (
+                    PRIVASYS_INTERMEDIATE_CA_PEM,
+                    privasys_trust_anchors(),
+                    "d716dee7cf4b779c2cc8d4ee3496f40edb4ace1bc114dc304f6152333fb372a4",
+                ),
+                (
+                    PRIVASYS_INTERMEDIATE_CA_DEV_PEM,
+                    privasys_development_trust_anchors(),
+                    "cd86514f1aeade29d1121f44bcf21650c6a9a9d1e203606f69865b1e2149009b",
+                ),
+            ] {
+                let certs = rustls_pemfile::certs(&mut pem.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let got: Vec<String> = certs
+                    .iter()
+                    .map(|c| {
+                        hex::encode(super::super::digest::digest(
+                            &super::super::digest::SHA256,
+                            c,
+                        ))
+                    })
+                    .collect();
+                assert_eq!(got, [want]);
+                // The set holds exactly that certificate.
+                let set = set.expect("embedded anchors parse");
+                assert_eq!(set.roots, anchors_of(&[pem]).unwrap().roots);
+                assert_eq!(set.len(), 1);
+                FleetVerifier::new(set).expect("verifier builds from the anchors");
+            }
         }
 
         #[test]
@@ -2350,6 +2480,26 @@ impl KeyExchange {
 /// [`RaTlsClient::key_exchange_group`] reports it.
 pub const HYBRID_KEY_EXCHANGE_GROUP: &str = "X25519MLKEM768";
 
+/// The error a connection fails with when the server belongs to the Privasys
+/// test platform and the client accepts production only. Recognise it in the
+/// returned `io::Error` with [`is_test_platform`].
+#[derive(Debug)]
+pub struct TestPlatform;
+
+impl std::fmt::Display for TestPlatform {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set accept_development_fleet.")
+    }
+}
+
+impl std::error::Error for TestPlatform {}
+
+/// Whether `e` is a [`TestPlatform`] failure.
+pub fn is_test_platform(e: &io::Error) -> bool {
+    e.get_ref()
+        .map_or(false, |inner| inner.is::<TestPlatform>())
+}
+
 /// The error a connection fails with when [`KeyExchange::RequireHybrid`] is
 /// set and the hybrid post-quantum group was not negotiated. It is terminal:
 /// a caller never answers it by connecting again with [`KeyExchange::Prefer`],
@@ -2386,9 +2536,17 @@ pub fn is_classical_key_exchange(e: &io::Error) -> bool {
 #[derive(Default)]
 pub struct ConnectOptions {
     /// PEM file whose certificates become the trust anchors for the server
-    /// chain. `None` uses the embedded Privasys intermediate CAs (see
-    /// [`fleet`]). The chain check is mandatory in both cases.
+    /// chain. `None` uses the embedded Privasys production intermediate CA
+    /// (see [`fleet`]). The chain check is mandatory in both cases.
     pub ca_cert_pem: Option<String>,
+    /// Accepts the machines of the Privasys test platform in addition to
+    /// production. The default, false, is production only: a server of the
+    /// test platform is refused with [`TestPlatform`]. It widens the chain
+    /// check and nothing else: a policy still refuses development images
+    /// unless it allows them. It cannot be combined with `ca_cert_pem` or
+    /// [`TrustSelection::Public`]. Only the caller's code sets it: the library
+    /// reads it from no environment variable and from nothing a server sends.
+    pub accept_development_fleet: bool,
     /// What to ask the server for after the handshake. Default: challenge.
     pub attestation: AttestationMode,
     /// Carrier of the attest messages. Default: HTTP.
@@ -2426,6 +2584,7 @@ pub struct RaTlsClient {
     presented_cert_der: Option<Vec<u8>>,
     last_policy: Option<VerificationPolicy>,
     context: Option<[u8; CONTEXT_LEN]>,
+    test_platform_accepted: bool,
     /// Set once a failed re-attestation (or `close`) has shut the connection.
     closed: bool,
 }
@@ -2493,12 +2652,17 @@ impl RaTlsClient {
 
     /// Connect with explicit options.
     pub fn connect_with(host: &str, port: u16, opts: ConnectOptions) -> io::Result<Self> {
-        let builder = Self::config_builder(
-            opts.ca_cert_pem.as_deref(),
-            opts.trust,
-            opts.attestation,
-            opts.key_exchange,
-        )?;
+        Self::connect_to(host, port, opts, &fleet::AnchorSets::embedded())
+    }
+
+    /// [`RaTlsClient::connect_with`] with the anchors to choose from.
+    fn connect_to(
+        host: &str,
+        port: u16,
+        opts: ConnectOptions,
+        sets: &fleet::AnchorSets,
+    ) -> io::Result<Self> {
+        let builder = Self::config_builder(&opts, sets)?;
         let mut presented = None;
         let config = match (opts.client_cert_der, opts.client_key_pkcs8) {
             (Some(chain), Some(key)) => {
@@ -2525,6 +2689,7 @@ impl RaTlsClient {
         client.framing = opts.framing;
         client.client_evidence = opts.client_evidence;
         client.context = opts.context;
+        client.test_platform_accepted = opts.accept_development_fleet;
         client.presented_cert_der = presented;
         // Evidence exchange, before any application data. A failure here
         // drops the connection: a caller never gets a client whose evidence
@@ -2540,17 +2705,24 @@ impl RaTlsClient {
     /// certificates in `ca_cert_pem` when one is given. TLS 1.3 only: the
     /// exporter of the challenge mode needs it.
     fn config_builder(
-        ca_cert_pem: Option<&str>,
-        trust: TrustSelection,
-        attestation: AttestationMode,
-        key_exchange: KeyExchange,
+        opts: &ConnectOptions,
+        sets: &fleet::AnchorSets,
     ) -> io::Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>> {
-        let anchors = match ca_cert_pem {
-            Some(path) => fleet::trust_anchors_from_file(path)?,
-            None => fleet::privasys_trust_anchors()?,
-        };
-        let fleet_verifier = fleet::FleetVerifier::new(anchors)?;
-        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = match trust {
+        let (attestation, key_exchange) = (opts.attestation, opts.key_exchange);
+        if opts.accept_development_fleet
+            && (opts.ca_cert_pem.is_some() || opts.trust == TrustSelection::Public)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "accept_development_fleet cannot be combined with ca_cert_pem, which replaces the Privasys anchors, or with TrustSelection::Public, which accepts none",
+            ));
+        }
+        let fleet_verifier = fleet::fleet_verifier(
+            opts.ca_cert_pem.as_deref(),
+            opts.accept_development_fleet,
+            sets,
+        )?;
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = match opts.trust {
             TrustSelection::Fleet => Arc::new(fleet_verifier),
             TrustSelection::Public => {
                 if attestation != AttestationMode::None {
@@ -2623,6 +2795,9 @@ impl RaTlsClient {
         // Force handshake. With the hybrid group offered alone, a
         // handshake_failure alert means the server has no group in common.
         if let Err(e) = tls.flush() {
+            if fleet::refused_as::<TestPlatform>(&e) {
+                return Err(io::Error::new(io::ErrorKind::Other, TestPlatform));
+            }
             let refused = e
                 .get_ref()
                 .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -2663,6 +2838,7 @@ impl RaTlsClient {
             presented_cert_der: None,
             last_policy: None,
             context: None,
+            test_platform_accepted: false,
             closed: false,
         })
     }
@@ -2676,6 +2852,14 @@ impl RaTlsClient {
             .negotiated_key_exchange_group()
             .map(|g| format!("{:?}", g.name()))
             .unwrap_or_default()
+    }
+
+    /// Whether this connection was opened with
+    /// [`ConnectOptions::accept_development_fleet`], so that a service that
+    /// has it on by mistake can be found. It says what the client accepts, not
+    /// where the server is.
+    pub fn test_platform_accepted(&self) -> bool {
+        self.test_platform_accepted
     }
 
     // -- evidence exchange --------------------------------------------------
@@ -2949,10 +3133,12 @@ impl RaTlsClient {
 
     /// Inspect the server's leaf certificate.
     pub fn inspect_certificate(&self) -> CertInfo {
-        match self.peer_certs.first() {
+        let mut info = match self.peer_certs.first() {
             Some(der) => inspect_der_certificate(der),
             None => CertInfo::empty(),
-        }
+        };
+        info.test_platform_accepted = self.test_platform_accepted;
+        info
     }
 
     /// Verify the server's leaf certificate and the evidence obtained for this
@@ -2987,7 +3173,9 @@ impl RaTlsClient {
                 "no attestation evidence for this connection",
             )
         })?;
-        verify_evidence_typed(der, ev, policy)
+        let mut info = verify_evidence_typed(der, ev, policy)?;
+        info.test_platform_accepted = self.test_platform_accepted;
+        Ok(info)
     }
 
     /// Cheap, network-free check that the evidence of this connection binds
@@ -4866,6 +5054,171 @@ mod key_exportable_tests {
             workload_key_exportable(&[ext(&[0x01, 0x01, 0xff]), ext(&[0x01, 0x01, 0x00])]),
             Unknown
         );
+    }
+}
+
+#[cfg(test)]
+mod development_fleet {
+    //! Production only by default, the test platform by option: whole
+    //! handshakes against a server whose CA stands for either platform.
+    use super::fleet::{
+        AnchorSets, PRIVASYS_INTERMEDIATE_CA_DEV_PEM, PRIVASYS_INTERMEDIATE_CA_PEM,
+    };
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    const INT: &str = include_str!("../tests/certs/test-intermediate.pem");
+    /// Another CA with the name of `INT` and its own key.
+    const INT_RENEWED: &str = include_str!("../tests/certs/test-intermediate-renewed.pem");
+    const LEAF: &str = include_str!("../tests/certs/test-leaf.pem");
+    const KEY: &str = include_str!("../tests/certs/test-leaf-key.pem");
+
+    fn sets(production: &str, development: &str) -> AnchorSets {
+        AnchorSets {
+            production: production.into(),
+            development: development.into(),
+        }
+    }
+
+    /// A server that answers the evidence request of one connection, then
+    /// reports what it read (nothing when the client refused it).
+    fn serve() -> (u16, mpsc::Receiver<Vec<u8>>) {
+        let certs = rustls_pemfile::certs(&mut format!("{LEAF}{INT}").as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut KEY.as_bytes())
+            .unwrap()
+            .unwrap();
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (sock, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(cfg).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, sock);
+            let mut got = Vec::new();
+            let mut byte = [0u8; 1];
+            while let Ok(1) = tls.read(&mut byte) {
+                got.push(byte[0]);
+                if got.ends_with(b"\r\n\r\n") {
+                    let body = r#"{"v":2,"error":"no evidence in this test"}"#;
+                    let _ = tls.write_all(
+                        format!("HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                    );
+                    let _ = tls.flush();
+                    break;
+                }
+            }
+            let _ = tx.send(got);
+        });
+        (port, rx)
+    }
+
+    /// The outcome of a connection: whether the chain passed (the evidence
+    /// request was sent), and the error.
+    fn try_connect(opts: ConnectOptions, sets: &AnchorSets) -> (bool, io::Error) {
+        let (port, rx) = serve();
+        let err = match RaTlsClient::connect_to("127.0.0.1", port, opts, sets) {
+            Ok(_) => panic!("the server gave no evidence"),
+            Err(e) => e,
+        };
+        let sent = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        (!sent.is_empty(), err)
+    }
+
+    fn opts(accept: bool, trust: TrustSelection) -> ConnectOptions {
+        ConnectOptions {
+            attestation: AttestationMode::Deterministic,
+            accept_development_fleet: accept,
+            trust,
+            ..ConnectOptions::default()
+        }
+    }
+
+    #[test]
+    fn production_only_by_default() {
+        let production = sets(INT, PRIVASYS_INTERMEDIATE_CA_DEV_PEM);
+        let test_platform = sets(PRIVASYS_INTERMEDIATE_CA_PEM, INT);
+        for trust in [TrustSelection::Auto, TrustSelection::Fleet] {
+            for accept in [false, true] {
+                let (reached, err) = try_connect(opts(accept, trust), &production);
+                assert!(reached, "production, accept={accept}: {err}");
+            }
+            let (reached, err) = try_connect(opts(true, trust), &test_platform);
+            assert!(reached, "test platform accepted: {err}");
+            assert!(!is_test_platform(&err));
+
+            let (reached, err) = try_connect(opts(false, trust), &test_platform);
+            assert!(!reached, "something was sent to the refused server");
+            assert!(is_test_platform(&err), "{err}");
+            assert_eq!(err.to_string(), "RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set accept_development_fleet.");
+        }
+    }
+
+    /// A chain of neither platform keeps the ordinary error, option or not.
+    #[test]
+    fn a_foreign_chain_is_not_called_test_platform() {
+        let embedded = AnchorSets::embedded();
+        for accept in [false, true] {
+            let (reached, err) = try_connect(opts(accept, TrustSelection::Auto), &embedded);
+            assert!(!reached);
+            assert!(!is_test_platform(&err), "{err}");
+        }
+    }
+
+    /// With its own CA file the caller has replaced the Privasys anchors.
+    #[test]
+    fn an_own_ca_does_not_accept_the_test_platform() {
+        let mut o = opts(false, TrustSelection::Auto);
+        o.ca_cert_pem = Some("src/anchors/privasys-intermediate-ca.pem".into());
+        let (reached, err) = try_connect(o, &sets(PRIVASYS_INTERMEDIATE_CA_PEM, INT));
+        assert!(!reached);
+        assert!(!is_test_platform(&err), "{err}");
+    }
+
+    /// While one development CA replaces another, both are accepted, although
+    /// they have the same name; without the option neither is.
+    #[test]
+    fn two_development_cas_with_the_same_name() {
+        for both in [format!("{INT}{INT_RENEWED}"), format!("{INT_RENEWED}{INT}")] {
+            let s = sets(PRIVASYS_INTERMEDIATE_CA_PEM, &both);
+            let (reached, err) = try_connect(opts(true, TrustSelection::Auto), &s);
+            assert!(reached, "{err}");
+            let (reached, err) = try_connect(opts(false, TrustSelection::Auto), &s);
+            assert!(!reached);
+            assert!(is_test_platform(&err), "{err}");
+        }
+        // The name alone is not enough.
+        let s = sets(PRIVASYS_INTERMEDIATE_CA_PEM, INT_RENEWED);
+        let (reached, err) = try_connect(opts(true, TrustSelection::Auto), &s);
+        assert!(!reached, "{err}");
+    }
+
+    /// Refused before anything is dialled: nothing listens on port 1.
+    #[test]
+    fn combinations_that_make_no_sense_are_refused() {
+        let mut own_ca = opts(true, TrustSelection::Auto);
+        own_ca.ca_cert_pem = Some("tests/certs/test-intermediate.pem".into());
+        let mut public = opts(true, TrustSelection::Public);
+        public.attestation = AttestationMode::None;
+        for o in [own_ca, public] {
+            let err = match RaTlsClient::connect_with("127.0.0.1", 1, o) {
+                Ok(_) => panic!("accepted"),
+                Err(e) => e,
+            };
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+            assert!(
+                err.to_string().contains("accept_development_fleet"),
+                "{err}"
+            );
+        }
     }
 }
 

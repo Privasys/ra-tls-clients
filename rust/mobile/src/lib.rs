@@ -77,6 +77,10 @@ struct AttestationResult {
     /// RA-TLS v2 attestation mode of the connection: "challenge",
     /// "deterministic" or "none" (certificate extensions only).
     attestation: String,
+    /// The connection was opened with `accept_development_fleet`: what the
+    /// caller accepted, not where the server is. Omitted when it was not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    test_platform_accepted: bool,
     /// quote_time of the evidence (minute precision), when attested.
     #[serde(skip_serializing_if = "Option::is_none")]
     quote_time: Option<String>,
@@ -123,7 +127,9 @@ struct ErrorResult {
     /// `as_unreachable` (a server could not be asked), `quote_invalid` or
     /// `as_rejected` (a definite bad verdict), `device_unattested` (no device
     /// token), `classical_key_exchange` (the hybrid post-quantum group was
-    /// required and not negotiated), `app_mismatch`, `connection` or `config`.
+    /// required and not negotiated), `test_platform` (the server is on the
+    /// Privasys test platform and the caller did not accept it: nothing was
+    /// sent), `app_mismatch`, `connection` or `config`.
     /// Every kind refuses the
     /// connection: none of them may be continued past or overridden. Omitted
     /// only for the legacy `json_error` path.
@@ -254,6 +260,7 @@ fn cert_info_to_result(info: &CertInfo, tee_type: Option<TeeType>) -> Attestatio
             .map(|qv| qv.advisory_ids.clone())
             .unwrap_or_default(),
         attestation: info.attestation.as_str().to_string(),
+        test_platform_accepted: info.test_platform_accepted,
         quote_time: info.evidence.as_ref().map(|e| e.quote_time.clone()),
         evidence_family: info.evidence.as_ref().map(|e| e.tee.clone()),
         gpu: info
@@ -359,11 +366,13 @@ pub unsafe extern "C" fn ratls_inspect(
         port,
         ca_cert_pem_path,
         ratls_client::KeyExchange::Prefer,
+        false,
     )
 }
 
 /// `ratls_inspect` with connection options: `options_json` is an optional
-/// JSON object `{"key_exchange": "prefer" | "require_hybrid"}`, as in
+/// JSON object `{"key_exchange": "prefer" | "require_hybrid",
+/// "accept_development_fleet": true | false}`, as in
 /// `ratls_verify`. NULL or empty is `ratls_inspect`. With `"require_hybrid"`
 /// a server without the hybrid post-quantum group fails with the error kind
 /// `classical_key_exchange`, which is terminal.
@@ -374,19 +383,20 @@ pub unsafe extern "C" fn ratls_inspect_with(
     ca_cert_pem_path: *const c_char,
     options_json: *const c_char,
 ) -> *mut c_char {
-    let key_exchange = if options_json.is_null() {
-        ratls_client::KeyExchange::Prefer
+    let defaults = (ratls_client::KeyExchange::Prefer, false);
+    let (key_exchange, accept) = if options_json.is_null() {
+        defaults
     } else {
         match read_c_str(options_json) {
-            Ok(s) if s.trim().is_empty() => ratls_client::KeyExchange::Prefer,
-            Ok(s) => match parse_key_exchange(&s) {
-                Ok(k) => k,
-                Err(e) => return json_error_kind(&e, "config"),
+            Ok(s) if s.trim().is_empty() => defaults,
+            Ok(s) => match (parse_key_exchange(&s), parse_accept_development_fleet(&s)) {
+                (Ok(k), Ok(a)) => (k, a),
+                (Err(e), _) | (_, Err(e)) => return json_error_kind(&e, "config"),
             },
             Err(e) => return json_error(e),
         }
     };
-    inspect_inner(host, port, ca_cert_pem_path, key_exchange)
+    inspect_inner(host, port, ca_cert_pem_path, key_exchange, accept)
 }
 
 /// The inspection shared by `ratls_inspect` and `ratls_inspect_with`.
@@ -395,6 +405,7 @@ unsafe fn inspect_inner(
     port: u16,
     ca_cert_pem_path: *const c_char,
     key_exchange: ratls_client::KeyExchange,
+    accept_development_fleet: bool,
 ) -> *mut c_char {
     let host_str = match read_c_str(host) {
         Ok(s) => s,
@@ -410,6 +421,14 @@ unsafe fn inspect_inner(
         }
     };
 
+    if let Err(e) = check_development_fleet(
+        accept_development_fleet,
+        ca_path.is_some(),
+        ratls_client::TrustSelection::Auto,
+    ) {
+        return json_error_kind(&e, "config");
+    }
+
     // Inspection asks for deterministic evidence so the TEE family and the
     // measurements can be shown; nothing is verified against a policy here.
     let client = match ratls_client::RaTlsClient::connect_with(
@@ -418,15 +437,19 @@ unsafe fn inspect_inner(
         ratls_client::ConnectOptions {
             ca_cert_pem: ca_path,
             attestation: ratls_client::AttestationMode::Deterministic,
+            accept_development_fleet,
             key_exchange,
             ..ratls_client::ConnectOptions::default()
         },
     ) {
         Ok(c) => c,
-        Err(e) if ratls_client::is_classical_key_exchange(&e) => {
-            return json_error_kind(&format!("connection failed: {e}"), "classical_key_exchange")
+        Err(e) => {
+            let message = format!("connection failed: {e}");
+            return match connect_kind(&e) {
+                "connection" => json_error(&message),
+                kind => json_error_kind(&message, kind),
+            };
         }
-        Err(e) => return json_error(&format!("connection failed: {e}")),
     };
 
     let mut info = client.inspect_certificate();
@@ -573,6 +596,13 @@ fn verify_quote_inner(req: &str) -> Result<serde_json::Value, (String, &'static 
 /// `"require_hybrid"` (offered alone; otherwise the connection fails with the
 /// kind `classical_key_exchange`, which is terminal: never retried with
 /// `"prefer"`). The result names the negotiated group in `key_exchange_group`.
+///
+/// `accept_development_fleet` is a boolean, false by default: only machines of
+/// the Privasys production platform are accepted, and one of the test platform
+/// fails with the kind `test_platform` before anything is sent. True accepts
+/// both. It changes the certificate chain check only, and must be the caller's
+/// own decision, never a value a server sent. With it the result carries
+/// `test_platform_accepted: true`.
 #[no_mangle]
 pub unsafe extern "C" fn ratls_verify(
     host: *const c_char,
@@ -614,6 +644,12 @@ pub unsafe extern "C" fn ratls_verify(
     if let Err((e, kind)) = check_verify(&policy, attestation) {
         return json_error_kind(&e, kind);
     }
+    let accept_development_fleet = match parse_accept_development_fleet(&policy_str)
+        .and_then(|a| check_development_fleet(a, ca_path.is_some(), trust).map(|()| a))
+    {
+        Ok(a) => a,
+        Err(e) => return json_error_kind(&e, "config"),
+    };
 
     let client = ratls_client::RaTlsClient::connect_with(
         &host_str,
@@ -621,6 +657,7 @@ pub unsafe extern "C" fn ratls_verify(
         ratls_client::ConnectOptions {
             ca_cert_pem: ca_path,
             attestation,
+            accept_development_fleet,
             trust,
             key_exchange,
             ..ratls_client::ConnectOptions::default()
@@ -733,6 +770,7 @@ unsafe fn request_inner(
         ratls_client::TrustSelection::Auto,
         ratls_client::KeyExchange::Prefer,
     );
+    let mut accept_development_fleet = false;
     let mut app_id: Option<[u8; 16]> = None;
     let (attestation, trust, key_exchange) = if options_json.is_null() {
         defaults
@@ -786,6 +824,12 @@ unsafe fn request_inner(
                         Err(e) => return Err(json_error_kind(&e, "config")),
                     };
                 }
+                accept_development_fleet = match parse_accept_development_fleet(&s).and_then(|a| {
+                    check_development_fleet(a, !ca_cert_pem_path.is_null(), trust).map(|()| a)
+                }) {
+                    Ok(a) => a,
+                    Err(e) => return Err(json_error_kind(&e, "config")),
+                };
                 let key_exchange = match parse_key_exchange(&s) {
                     Ok(k) => k,
                     Err(e) => return Err(json_error_kind(&e, "config")),
@@ -859,6 +903,7 @@ unsafe fn request_inner(
         ratls_client::ConnectOptions {
             ca_cert_pem: ca_path,
             attestation,
+            accept_development_fleet,
             trust,
             key_exchange,
             ..ratls_client::ConnectOptions::default()
@@ -928,7 +973,8 @@ unsafe fn request_inner(
 /// otherwise nothing is sent and the error has the kind `app_mismatch`. A host that is not an enclave (the identity provider)
 /// is reached with `{"attestation": "none", "trust": "public"}`: an ordinary
 /// TLS connection verified against the public PKI, no evidence exchange.
-/// `"key_exchange": "prefer" | "require_hybrid"` is as in `ratls_verify`, and
+/// `"key_exchange": "prefer" | "require_hybrid"` and
+/// `"accept_development_fleet": true | false` are as in `ratls_verify`, and
 /// the result names the negotiated group in `key_exchange_group`.
 #[no_mangle]
 pub unsafe extern "C" fn ratls_request_with(
@@ -1192,12 +1238,43 @@ fn parse_key_exchange(json: &str) -> Result<ratls_client::KeyExchange, String> {
     }
 }
 
+/// Parses the optional `accept_development_fleet` key of a policy or options
+/// JSON object: true or false (the default), and nothing else.
+fn parse_accept_development_fleet(json: &str) -> Result<bool, String> {
+    #[derive(serde::Deserialize)]
+    struct A {
+        #[serde(default)]
+        accept_development_fleet: bool,
+    }
+    let a: A = serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+    Ok(a.accept_development_fleet)
+}
+
+/// The test platform is accepted only next to Privasys's own anchors.
+fn check_development_fleet(
+    accept: bool,
+    own_ca: bool,
+    trust: ratls_client::TrustSelection,
+) -> Result<(), String> {
+    if accept && (own_ca || trust == ratls_client::TrustSelection::Public) {
+        return Err(
+            "accept_development_fleet cannot be combined with a CA file or with trust \"public\""
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The error kind of a failed connect: `classical_key_exchange` when the
 /// hybrid post-quantum group was required and not negotiated (terminal: never
-/// retried with "prefer"), `connection` otherwise.
+/// retried with "prefer"), `test_platform` when the server is on the Privasys
+/// test platform and the caller accepts production only, `connection`
+/// otherwise.
 fn connect_kind(e: &std::io::Error) -> &'static str {
     if ratls_client::is_classical_key_exchange(e) {
         "classical_key_exchange"
+    } else if ratls_client::is_test_platform(e) {
+        "test_platform"
     } else {
         "connection"
     }
@@ -1680,6 +1757,77 @@ mod key_exchange_ffi {
         assert!(parse_key_exchange(r#"{"key_exchange":"require"}"#).is_err());
         let io = std::io::Error::new(std::io::ErrorKind::Other, "refused");
         assert_eq!(connect_kind(&io), "connection");
+    }
+
+    /// The library's refusal has a kind of its own (whole handshakes are
+    /// tested in the library).
+    #[test]
+    fn a_test_platform_refusal_has_its_own_kind() {
+        let io = std::io::Error::new(std::io::ErrorKind::Other, ratls_client::TestPlatform);
+        assert_eq!(connect_kind(&io), "test_platform");
+    }
+
+    #[test]
+    fn accept_development_fleet_is_true_or_false() {
+        assert_eq!(parse_accept_development_fleet("{}"), Ok(false));
+        for (v, want) in [("true", true), ("false", false)] {
+            let json = format!(r#"{{"accept_development_fleet":{v}}}"#);
+            assert_eq!(parse_accept_development_fleet(&json), Ok(want));
+        }
+        for v in ["1", "\"true\"", "null"] {
+            let json = format!(r#"{{"accept_development_fleet":{v}}}"#);
+            assert!(parse_accept_development_fleet(&json).is_err(), "{v}");
+        }
+    }
+
+    /// Every entry point refuses a bad value or combination before it dials.
+    #[test]
+    fn a_bad_accept_development_fleet_is_refused_before_dialling() {
+        let (port, accepts) = classical_server();
+        let c = |s: &str| CString::new(s).unwrap();
+        let (host, ca, path) = (c("127.0.0.1"), c("ca.pem"), c("/"));
+        let none = std::ptr::null();
+        let policy = |v: &str| {
+            c(&format!(
+                r#"{{"tee":"tdx","attestation_server_token":"t","accept_development_fleet":{v}}}"#
+            ))
+        };
+        let options = |v: &str| c(&format!(r#"{{"accept_development_fleet":{v}}}"#));
+        let public =
+            c(r#"{"attestation":"none","trust":"public","accept_development_fleet":true}"#);
+        unsafe {
+            for (v, ca) in [("\"true\"", none), ("true", ca.as_ptr())] {
+                let (p, o) = (policy(v), options(v));
+                for out in [
+                    ratls_inspect_with(host.as_ptr(), port, ca, o.as_ptr()),
+                    ratls_verify(host.as_ptr(), port, ca, p.as_ptr()),
+                    ratls_request_with(
+                        none,
+                        host.as_ptr(),
+                        port,
+                        ca,
+                        path.as_ptr(),
+                        none,
+                        none,
+                        o.as_ptr(),
+                    ),
+                ] {
+                    assert_eq!(kind_of(out), "config", "{v}");
+                }
+            }
+            let out = ratls_request_with(
+                none,
+                host.as_ptr(),
+                port,
+                none,
+                path.as_ptr(),
+                none,
+                none,
+                public.as_ptr(),
+            );
+            assert_eq!(kind_of(out), "config");
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 0);
     }
 }
 
