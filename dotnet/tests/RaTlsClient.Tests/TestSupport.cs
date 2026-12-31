@@ -2,6 +2,7 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE file for details.
 
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -67,6 +68,40 @@ internal static class TestSupport
     {
         var input = Encoding.ASCII.GetBytes(label).Concat(context).ToArray();
         return HMACSHA256.HashData(Encoding.ASCII.GetBytes("stub-exporter"), input)[..length];
+    }
+
+    /// <summary>A transport whose public PKI consists of one test root; everything else is the real one.</summary>
+    public sealed class PublicRootTransport : ITlsTransport
+    {
+        private readonly ITlsTransport _inner;
+        private readonly X509Certificate2 _root;
+
+        public PublicRootTransport(ITlsTransport inner, X509Certificate2 root) => (_inner, _root) = (inner, root);
+
+        public void Connect(Stream network, TlsConnectOptions options)
+        {
+            var validate = options.Validate;
+            if (!options.FleetOnly)
+                options.Validate = (leaf, presented, errors, _) =>
+                {
+                    using var chain = new X509Chain();
+                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                    chain.ChainPolicy.CustomTrustStore.Add(_root);
+                    chain.ChainPolicy.ExtraStore.AddRange(presented);
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                    // The name verdict stays the stack's.
+                    if (chain.Build(leaf)) errors &= ~SslPolicyErrors.RemoteCertificateChainErrors;
+                    return validate(leaf, presented, errors, chain);
+                };
+            _inner.Connect(network, options);
+        }
+
+        public Stream Stream => _inner.Stream;
+        public string TlsVersion => _inner.TlsVersion;
+        public string CipherSuite => _inner.CipherSuite;
+        public bool SupportsExporter => _inner.SupportsExporter;
+        public byte[] ExportKeyingMaterial(string label, byte[] context, int length) => _inner.ExportKeyingMaterial(label, context, length);
+        public void Dispose() => _inner.Dispose();
     }
 
     public sealed class Chain : IDisposable

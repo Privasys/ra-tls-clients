@@ -991,21 +991,24 @@ public enum KeyExchange
 public enum TrustMode
 {
     /// <summary>
-    /// Fleet whenever evidence is requested (Challenge or Deterministic); with
-    /// <see cref="AttestationMode.None"/> the chain is accepted when it satisfies Fleet or
-    /// Public. An attested mode is never downgraded to Public. The default.
+    /// Fleet whenever evidence is requested (Challenge or Deterministic), Public with
+    /// <see cref="AttestationMode.None"/>. Never both. The default.
+    ///
+    /// A connection without evidence never accepts a fleet certificate: the fleet check ignores
+    /// the host name, so any enclave could answer for any other
+    /// (<see cref="FleetWithoutEvidenceException"/>).
     /// </summary>
     Auto,
     /// <summary>
     /// The Privasys fleet anchors, or the caller anchors when given, without hostname
     /// verification: peers are dialled by IP and the identity is the evidence plus the app
-    /// identity in the certificate.
+    /// identity in the certificate. Not valid with <see cref="AttestationMode.None"/>.
     /// </summary>
     Fleet,
     /// <summary>
     /// The system's public PKI roots with ordinary hostname verification, for a host that is
     /// not an enclave (the identity provider, for example). Only valid with
-    /// <see cref="AttestationMode.None"/> and without caller anchors.
+    /// <see cref="AttestationMode.None"/>.
     /// </summary>
     Public,
 }
@@ -1013,9 +1016,9 @@ public enum TrustMode
 /// <summary>Options of an <see cref="RaTlsClient"/> connection.</summary>
 public sealed class RaTlsClientOptions
 {
-    /// <summary>PEM file whose certificates become the fleet trust anchors of the server chain. Default: the embedded Privasys intermediates. Never combined with <see cref="TrustMode.Public"/>.</summary>
+    /// <summary>PEM file whose certificates become the fleet trust anchors of the server chain. Default: the embedded Privasys intermediate. Never combined with <see cref="AttestationMode.None"/>.</summary>
     public string? CaCertPath { get; set; }
-    /// <summary>Fleet trust anchors given as certificates; takes precedence over <see cref="CaCertPath"/>. Never combined with <see cref="TrustMode.Public"/>.</summary>
+    /// <summary>Fleet trust anchors given as certificates; takes precedence over <see cref="CaCertPath"/>. Never combined with <see cref="AttestationMode.None"/>.</summary>
     public X509Certificate2Collection? TrustAnchors { get; set; }
     /// <summary>
     /// Accept the machines of the Privasys test platform in addition to production. The default
@@ -1023,7 +1026,7 @@ public sealed class RaTlsClientOptions
     /// <see cref="TestPlatformException"/>. The test platform runs development builds, so set
     /// this only in a program that is meant for it, and never from an environment variable or
     /// from anything a server sends. Cannot be combined with <see cref="TrustAnchors"/> or
-    /// <see cref="CaCertPath"/>, which replace the Privasys anchors, or with <see cref="TrustMode.Public"/>.
+    /// <see cref="CaCertPath"/>, which replace the Privasys anchors, or with <see cref="AttestationMode.None"/>.
     /// </summary>
     public bool AcceptDevelopmentFleet { get; set; }
     /// <summary>Which verifier the server chain must satisfy: Auto (default), Fleet or Public, see <see cref="TrustMode"/>.</summary>
@@ -1099,8 +1102,7 @@ public sealed class RaTlsClient : IDisposable
     private ITlsTransport? _transport;
     private X509Certificate2? _peerCert;
     private X509Certificate2Collection _peerChain = new();
-    private X509Certificate2Collection? _anchors;
-    private bool _fleetOnly;
+    private X509Certificate2Collection? _anchors; // null without evidence
     private TrustMode? _trustResolved;
     private string? _chainError;
     // Set when the connection does not accept the test platform, only so that a refusal can
@@ -1120,22 +1122,27 @@ public sealed class RaTlsClient : IDisposable
         ValidateTrust(_options);
     }
 
-    /// <summary>Public trust never carries an attested mode (no downgrade) nor fleet anchors it would not use.</summary>
+    /// <summary>The fleet anchors go with an attested mode, the public PKI with a connection without evidence.</summary>
     private static void ValidateTrust(RaTlsClientOptions o)
     {
-        if (o.AcceptDevelopmentFleet)
+        if (o.Attestation == AttestationMode.None)
         {
+            const string publicPki = "a connection without evidence is checked against the public PKI";
+            if (o.Trust == TrustMode.Fleet)
+                throw NeedsAttestedMode("Trust Fleet", "without evidence a fleet certificate does not say which enclave answered", nameof(RaTlsClientOptions.Trust));
             if (o.TrustAnchors is not null || o.CaCertPath is not null)
-                throw new ArgumentException("RaTlsClientOptions.AcceptDevelopmentFleet cannot be combined with TrustAnchors or CaCertPath, which replace the Privasys anchors", nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
-            if (o.Trust == TrustMode.Public)
-                throw new ArgumentException("RaTlsClientOptions.AcceptDevelopmentFleet cannot be combined with Trust Public, which accepts no Privasys anchor", nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
+                throw NeedsAttestedMode("TrustAnchors or CaCertPath", publicPki, nameof(RaTlsClientOptions.TrustAnchors));
+            if (o.AcceptDevelopmentFleet)
+                throw NeedsAttestedMode("AcceptDevelopmentFleet", publicPki, nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
         }
-        if (o.Trust != TrustMode.Public) return;
-        if (o.Attestation != AttestationMode.None)
+        else if (o.Trust == TrustMode.Public)
             throw new ArgumentException($"RaTlsClientOptions.Trust Public cannot be combined with attestation mode {o.Attestation}: an attested connection must chain to the fleet anchors", nameof(RaTlsClientOptions.Trust));
-        if (o.TrustAnchors is not null || o.CaCertPath is not null)
-            throw new ArgumentException("RaTlsClientOptions.TrustAnchors and CaCertPath are fleet anchors and cannot be combined with Trust Public", nameof(RaTlsClientOptions.Trust));
+        if (o.AcceptDevelopmentFleet && (o.TrustAnchors is not null || o.CaCertPath is not null))
+            throw new ArgumentException("RaTlsClientOptions.AcceptDevelopmentFleet cannot be combined with TrustAnchors or CaCertPath, which replace the Privasys anchors", nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
     }
+
+    private static ArgumentException NeedsAttestedMode(string what, string why, string name)
+        => new($"RaTlsClientOptions.{what} needs an attested mode: {why}", name);
 
     /// <summary>Convenience constructor: anchors from a PEM file (or the embedded Privasys anchors when null).</summary>
     public RaTlsClient(string host, int port, string? caCertPath, int timeoutMs = 10_000)
@@ -1201,12 +1208,10 @@ public sealed class RaTlsClient : IDisposable
     {
         if (_transport is not null) throw new InvalidOperationException("already connected");
         ValidateTrust(_options);
-        var publicOnly = _options.Trust == TrustMode.Public;
-        _fleetOnly = _options.Trust == TrustMode.Fleet || _options.Attestation != AttestationMode.None;
         _anchors = null;
         _testPlatform = null;
         _refusal = null;
-        if (!publicOnly) SelectAnchors();
+        if (_options.Attestation != AttestationMode.None) SelectAnchors();
 
         var requireHybrid = _options.KeyExchange == KeyExchange.RequireHybrid;
         if (!Enum.IsDefined(_options.KeyExchange)) throw new RaTlsException($"ratls: unknown KeyExchange {(int)_options.KeyExchange}");
@@ -1224,13 +1229,12 @@ public sealed class RaTlsClient : IDisposable
             // ALPN: the Privasys marker first (gateway splice path), then http/1.1 so the
             // enclave's TLS server can negotiate a real HTTP version. Never h2: this client
             // speaks HTTP/1.1 over the raw stream. The transport hands the received chain to
-            // ValidateChain, with the stack's public PKI verdict when the connection is not
-            // fleet-only (alone for Public, after the fleet check for Auto).
+            // ValidateChain, with the stack's public PKI verdict when no evidence is requested.
             _transport.Connect(_tcp.GetStream(), new TlsConnectOptions
             {
                 TargetHost = _options.ServerName ?? _host,
                 Alpn = new[] { RaTlsAlpnProto, "http/1.1" },
-                FleetOnly = _fleetOnly,
+                FleetOnly = _anchors is not null,
                 Anchors = _anchors,
                 ClientCertificate = _options.ClientCertificate,
                 TimeoutMs = _options.TimeoutMs,
@@ -1263,11 +1267,14 @@ public sealed class RaTlsClient : IDisposable
         _anchors = _options.TrustAnchors
             ?? (_options.CaCertPath is not null ? PrivasysTrustAnchors.FromPemFile(_options.CaCertPath) : null);
         if (_anchors is not null) return;
-        var (production, development) = AnchorSets ?? (PrivasysTrustAnchors.Load(), PrivasysTrustAnchors.LoadDevelopment());
+        var (production, development) = EmbeddedAnchors();
         _anchors = new X509Certificate2Collection(production);
         if (_options.AcceptDevelopmentFleet) _anchors.AddRange(development);
         else _testPlatform = development;
     }
+
+    private (X509Certificate2Collection Production, X509Certificate2Collection Development) EmbeddedAnchors()
+        => AnchorSets ?? (PrivasysTrustAnchors.Load(), PrivasysTrustAnchors.LoadDevelopment());
 
     /// <summary>Whether the chain reaches the given anchors. Only used to choose the error of a refusal.</summary>
     private static bool Reaches(X509Certificate2 leaf, X509Certificate2Collection presented, X509Certificate2Collection anchors)
@@ -1296,20 +1303,24 @@ public sealed class RaTlsClient : IDisposable
         _peerChain = new X509Certificate2Collection { leaf };
         _peerChain.AddRange(presented);
 
-        if (_options.Trust == TrustMode.Public)
+        if (_anchors is null)
         {
+            // No evidence: the public PKI and the host name decide, never the fleet anchors.
             if (errors == SslPolicyErrors.None)
             {
                 _trustResolved = TrustMode.Public;
                 return null;
             }
+            var (production, development) = EmbeddedAnchors();
+            if (Reaches(leaf, presented, production) || Reaches(leaf, presented, development))
+                return Refuse(new FleetWithoutEvidenceException());
             return _chainError = "RA-TLS: " + DescribePublicVerdict(errors, chain);
         }
         try
         {
             // Fleet: hostname mismatch is not an error, peers are dialled by IP and
             // identified by measurement and app id. The chain is the only handshake-time check.
-            RaTlsVerifier.VerifyFleetChain(leaf, presented, _anchors!);
+            RaTlsVerifier.VerifyFleetChain(leaf, presented, _anchors);
             _trustResolved = TrustMode.Fleet;
             return null;
         }
@@ -1317,16 +1328,7 @@ public sealed class RaTlsClient : IDisposable
         {
             if (_testPlatform is not null && Reaches(leaf, presented, _testPlatform))
                 return Refuse(new TestPlatformException());
-            if (_fleetOnly)
-                return _chainError = "RA-TLS: " + e.Message;
-            // Auto without evidence: the public PKI verdict of the stack's own build is the
-            // second chance, on this same connection.
-            if (errors == SslPolicyErrors.None)
-            {
-                _trustResolved = TrustMode.Public;
-                return null;
-            }
-            return _chainError = $"RA-TLS: certificate chain reaches neither a Privasys fleet anchor nor a public PKI root for \"{_options.ServerName ?? _host}\" (trust Auto, no evidence requested): {e.Message}; {DescribePublicVerdict(errors, chain)}";
+            return _chainError = "RA-TLS: " + e.Message;
         }
     }
 

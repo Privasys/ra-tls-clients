@@ -343,30 +343,54 @@ public class BouncyCastleTests
     }
 
     [Fact]
+    public void WithoutEvidenceThePublicPkiDecides()
+    {
+        using var chain = EnclaveChain();
+        using var other = MakeChain();
+        RaTlsClient Dial(BcFakeServer server, TrustMode trust, string? name = null)
+        {
+            var options = new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = trust, ServerName = name }.UseBouncyCastle(AttestationMode.None);
+            var inner = options.Transport ?? SslStreamTransport.Create;
+            options.Transport = () => new PublicRootTransport(inner(), chain.Root);
+            return new("127.0.0.1", server.Port, options);
+        }
+        foreach (var trust in new[] { TrustMode.Auto, TrustMode.Public })
+        {
+            using (var server = new BcFakeServer(chain))
+            {
+                server.Start();
+                using var client = Dial(server, trust);
+                client.Connect();
+                Assert.Null(server.Error);
+                Assert.Equal(trust, client.TrustMode);
+                Assert.Equal(TrustMode.Public, client.TrustResolved);
+                Assert.Equal("none", client.Healthz()["attestation"].GetString());
+                Assert.Equal(0, server.AttestCount);
+            }
+            using (var server = new BcFakeServer(chain))
+            {
+                server.Start();
+                using var client = Dial(server, trust, "other.test");
+                Assert.Contains("RemoteCertificateNameMismatch", Assert.Throws<RaTlsException>(() => client.Connect()).Message);
+            }
+            // A fleet certificate is refused, of either platform.
+            foreach (var (production, development) in new[] { (chain.Anchors, other.Anchors), (other.Anchors, chain.Anchors) })
+            {
+                using var server = new BcFakeServer(chain);
+                server.Start();
+                using var client = new RaTlsClient("127.0.0.1", server.Port, new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = trust }.UseBouncyCastle(AttestationMode.None)) { AnchorSets = (production, development) };
+                Assert.StartsWith("RA-TLS: this server is a Privasys enclave", Assert.Throws<FleetWithoutEvidenceException>(() => client.Connect()).Message);
+                Assert.Null(client.TrustResolved);
+                Assert.Equal(0, server.AttestCount);
+            }
+        }
+    }
+
+    [Fact]
     public void TrustModesOnBouncyCastle()
     {
         using var chain = EnclaveChain();
         using var selfSigned = MakeSelfSigned();
-        // Auto without evidence accepts the fleet chain.
-        using (var server = new BcFakeServer(chain))
-        {
-            server.Start();
-            using var client = Client(server, chain, o => o.Attestation = AttestationMode.None);
-            client.Connect();
-            Assert.Null(server.Error);
-            Assert.Equal(TrustMode.Fleet, client.TrustResolved);
-            Assert.Equal("none", client.Healthz()["attestation"].GetString());
-            Assert.Equal(0, server.AttestCount);
-        }
-        // Auto without evidence: a self-signed server reaches neither the fleet nor a public root.
-        using (var server = new BcFakeServer(selfSigned))
-        {
-            server.Start();
-            using var client = new RaTlsClient("127.0.0.1", server.Port, new RaTlsClientOptions { TrustAnchors = chain.Anchors }.UseBouncyCastle(AttestationMode.None));
-            var e = Assert.Throws<RaTlsException>(() => client.Connect());
-            Assert.Contains("reaches neither", e.Message);
-            Assert.Contains("public PKI verification failed", e.Message);
-        }
         // Public only: the public verdict alone.
         using (var server = new BcFakeServer(selfSigned))
         {

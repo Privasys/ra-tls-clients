@@ -40,6 +40,16 @@ public sealed class TestPlatformException : RaTlsException
 }
 
 /// <summary>
+/// A connection with <see cref="AttestationMode.None"/> reached a server that presents a
+/// Privasys fleet certificate. Nothing was sent to it.
+/// </summary>
+public sealed class FleetWithoutEvidenceException : RaTlsException
+{
+    public FleetWithoutEvidenceException()
+        : base("RA-TLS: this server is a Privasys enclave, and a connection without evidence cannot tell which one; use AttestationMode.Challenge or AttestationMode.Deterministic") { }
+}
+
+/// <summary>
 /// The connection required the hybrid post-quantum key exchange
 /// (<see cref="KeyExchange.RequireHybrid"/>) and did not negotiate it. Terminal: never answered
 /// by connecting again with <see cref="KeyExchange.Prefer"/>.

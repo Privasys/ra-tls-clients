@@ -148,7 +148,12 @@ public class LoopbackTests
         using var chain = EnclaveChain();
         using var server = new FakeServer(chain);
         server.Start();
-        using var client = Client(server, chain, o => o.Attestation = AttestationMode.None);
+        using var client = Client(server, chain, o =>
+        {
+            o.Attestation = AttestationMode.None;
+            o.TrustAnchors = null;
+            o.Transport = () => new PublicRootTransport(SslStreamTransport.Create(), chain.Root);
+        });
         client.Connect();
         Assert.Equal("none", client.AttestationTag);
         Assert.Null(client.Evidence);
@@ -300,7 +305,6 @@ public class LoopbackTests
         {
             new RaTlsClientOptions { AcceptDevelopmentFleet = true, TrustAnchors = chain.Anchors },
             new RaTlsClientOptions { AcceptDevelopmentFleet = true, CaCertPath = "anchor.pem" },
-            new RaTlsClientOptions { AcceptDevelopmentFleet = true, Trust = TrustMode.Public, Attestation = AttestationMode.None },
         })
             Assert.Contains("AcceptDevelopmentFleet", Assert.Throws<ArgumentException>(() => new RaTlsClient("127.0.0.1", 1, options)).Message);
     }
@@ -314,10 +318,16 @@ public class LoopbackTests
             () => new RaTlsClient("127.0.0.1", 1, new RaTlsClientOptions { Trust = TrustMode.Public })).Message);
         Assert.Contains("attestation mode Challenge", Assert.Throws<ArgumentException>(
             () => new RaTlsClient("127.0.0.1", 1, new RaTlsClientOptions { Trust = TrustMode.Public, Attestation = AttestationMode.Challenge, Exporter = StubExporter })).Message);
-        Assert.Contains("fleet anchors", Assert.Throws<ArgumentException>(
-            () => new RaTlsClient("127.0.0.1", 1, new RaTlsClientOptions { Trust = TrustMode.Public, Attestation = AttestationMode.None, TrustAnchors = chain.Anchors })).Message);
-        Assert.Contains("fleet anchors", Assert.Throws<ArgumentException>(
-            () => new RaTlsClient("127.0.0.1", 1, new RaTlsClientOptions { Trust = TrustMode.Public, Attestation = AttestationMode.None, CaCertPath = "anchor.pem" })).Message);
+        foreach (var options in new[]
+        {
+            new RaTlsClientOptions { TrustAnchors = chain.Anchors }, new RaTlsClientOptions { CaCertPath = "anchor.pem" },
+            new RaTlsClientOptions { Trust = TrustMode.Fleet }, new RaTlsClientOptions { AcceptDevelopmentFleet = true },
+            new RaTlsClientOptions { Trust = TrustMode.Public, TrustAnchors = chain.Anchors },
+        })
+        {
+            options.Attestation = AttestationMode.None;
+            Assert.Contains("needs an attested mode", Assert.Throws<ArgumentException>(() => new RaTlsClient("127.0.0.1", 1, options)).Message);
+        }
 
         using var ok = new RaTlsClient("127.0.0.1", 1, new RaTlsClientOptions { Trust = TrustMode.Public, Attestation = AttestationMode.None });
         Assert.Equal(TrustMode.Public, ok.TrustMode);
@@ -329,49 +339,51 @@ public class LoopbackTests
     }
 
     [Fact]
-    public void AutoWithoutEvidenceAcceptsTheFleetChain()
+    public void WithoutEvidenceThePublicPkiDecides()
     {
         using var chain = EnclaveChain();
-        using (var server = new FakeServer(chain))
+        using var other = MakeChain();
+        RaTlsClient Dial(FakeServer server, TrustMode trust, string? name = null)
         {
-            server.Start();
-            using var client = Client(server, chain, o => o.Attestation = AttestationMode.None);
-            client.Connect();
-            Assert.Null(server.Error);
-            Assert.Equal(TrustMode.Auto, client.TrustMode);
-            Assert.Equal(TrustMode.Fleet, client.TrustResolved);
-            Assert.Equal("none", client.Healthz()["attestation"].GetString());
-            Assert.Equal(0, server.AttestCount);
+            var options = new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = trust, ServerName = name };
+            var inner = options.Transport ?? SslStreamTransport.Create;
+            options.Transport = () => new PublicRootTransport(inner(), chain.Root);
+            return new("127.0.0.1", server.Port, options);
         }
-        using (var server = new FakeServer(chain))
+        foreach (var trust in new[] { TrustMode.Auto, TrustMode.Public })
         {
-            server.Start();
-            using var client = Client(server, chain, o => { o.Attestation = AttestationMode.None; o.Trust = TrustMode.Fleet; });
-            client.Connect();
-            Assert.Equal(TrustMode.Fleet, client.TrustResolved);
-        }
-        using (var server = new FakeServer(chain))
-        {
-            server.Start();
-            using var client = Client(server, chain); // the attested default resolves to the fleet as before
-            client.Connect();
-            Assert.Equal(TrustMode.Fleet, client.TrustResolved);
-            Assert.Equal("deterministic", client.AttestationTag);
+            using (var server = new FakeServer(chain))
+            {
+                server.Start();
+                using var client = Dial(server, trust);
+                client.Connect();
+                Assert.Null(server.Error);
+                Assert.Equal(trust, client.TrustMode);
+                Assert.Equal(TrustMode.Public, client.TrustResolved);
+                Assert.Equal("none", client.Healthz()["attestation"].GetString());
+                Assert.Equal(0, server.AttestCount);
+            }
+            using (var server = new FakeServer(chain))
+            {
+                server.Start();
+                using var client = Dial(server, trust, "other.test");
+                Assert.Contains("RemoteCertificateNameMismatch", Assert.Throws<RaTlsException>(() => client.Connect()).Message);
+            }
+            // A fleet certificate is refused, of either platform.
+            foreach (var (production, development) in new[] { (chain.Anchors, other.Anchors), (other.Anchors, chain.Anchors) })
+            {
+                using var server = new FakeServer(chain);
+                server.Start();
+                using var client = new RaTlsClient("127.0.0.1", server.Port, new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = trust }) { AnchorSets = (production, development) };
+                Assert.StartsWith("RA-TLS: this server is a Privasys enclave", Assert.Throws<FleetWithoutEvidenceException>(() => client.Connect()).Message);
+                Assert.Null(client.TrustResolved);
+                Assert.Equal(0, server.AttestCount);
+            }
         }
     }
 
     [Fact]
-    public void AutoWithoutEvidenceRefusesAChainThatReachesNeither()
-    {
-        using var chain = EnclaveChain();
-        // Embedded Privasys anchors and the system roots: the test chain reaches neither.
-        var e = RefusedAtHandshake(chain, new RaTlsClientOptions { Attestation = AttestationMode.None });
-        Assert.Contains("reaches neither a Privasys fleet anchor nor a public PKI root for \"127.0.0.1\"", e.Message);
-        Assert.Contains("public PKI verification failed", e.Message);
-    }
-
-    [Fact]
-    public void SelfSignedServerIsRefusedInAttestedModesInFleetAndInAuto()
+    public void SelfSignedServerIsRefusedInEveryMode()
     {
         using var fleet = EnclaveChain();
         using var selfSigned = MakeSelfSigned();
@@ -380,16 +392,13 @@ public class LoopbackTests
             () => new RaTlsClientOptions(),                                                     // deterministic, embedded anchors
             () => new RaTlsClientOptions { Attestation = AttestationMode.Challenge, Exporter = StubExporter },
             () => new RaTlsClientOptions { TrustAnchors = fleet.Anchors },                       // deterministic, caller anchors
-            () => new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = TrustMode.Fleet },
-            () => new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = TrustMode.Fleet, TrustAnchors = fleet.Anchors },
+            () => new RaTlsClientOptions { Trust = TrustMode.Fleet },
         };
         foreach (var make in fleetCases)
             Assert.Contains("fleet anchor", RefusedAtHandshake(selfSigned, make()).Message);
-        // Auto without evidence: the fleet check fails, then the public verdict fails too.
-        Assert.Contains("reaches neither", RefusedAtHandshake(selfSigned, new RaTlsClientOptions { Attestation = AttestationMode.None }).Message);
-        Assert.Contains("reaches neither", RefusedAtHandshake(selfSigned, new RaTlsClientOptions { Attestation = AttestationMode.None, TrustAnchors = fleet.Anchors }).Message);
-        // Public only: the system verdict alone.
-        Assert.Contains("public PKI verification failed", RefusedAtHandshake(selfSigned, new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = TrustMode.Public }).Message);
+        // Without evidence: the system verdict alone.
+        foreach (var trust in new[] { TrustMode.Auto, TrustMode.Public })
+            Assert.Contains("public PKI verification failed", RefusedAtHandshake(selfSigned, new RaTlsClientOptions { Attestation = AttestationMode.None, Trust = trust }).Message);
     }
 
     [Fact]

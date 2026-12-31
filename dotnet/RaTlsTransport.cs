@@ -46,9 +46,9 @@ public sealed class TlsConnectOptions
     /// <summary>ALPN protocols in preference order (the Privasys marker first, then http/1.1).</summary>
     public IReadOnlyList<string> Alpn { get; set; } = Array.Empty<string>();
     /// <summary>
-    /// True when the chain must reach a fleet anchor (any attested mode, or trust Fleet): the
-    /// transport skips the public-PKI build and the validator does the fleet check. False for
-    /// Auto or Public without evidence, where the stack's public verdict is passed to the validator.
+    /// True when the chain must reach a fleet anchor (any attested mode): the transport skips
+    /// the public-PKI build and the validator does the fleet check. False without evidence,
+    /// where the stack's public verdict, passed to the validator, decides.
     /// </summary>
     public bool FleetOnly { get; set; }
     /// <summary>The fleet anchors, for a stack that builds the chain itself; null when not fleet-only.</summary>
