@@ -2,6 +2,7 @@ package ratls
 
 import (
 	"crypto/x509"
+	"errors"
 	"fmt"
 )
 
@@ -13,18 +14,18 @@ import (
 // the fleet, and a valid public-PKI certificate for the same name (the
 // gateway's terminate path, or any CA) must not be able to stand in. A
 // connection that asks for no evidence (AttestationNone) is an ordinary TLS
-// connection as far as the chain is concerned: hosts that are not enclaves,
-// such as the identity provider, present public-PKI certificates and never
-// chain to the fleet.
+// connection: it must verify against the public PKI for the name it was opened
+// for, as the identity provider does. It never accepts a fleet certificate:
+// the fleet check ignores the host name, so without evidence any enclave could
+// answer for any other (ErrFleetWithoutEvidence).
 type TrustSelection int
 
 const (
-	// TrustAuto (the zero value): fleet anchors for attested modes; for
-	// AttestationNone the chain is accepted when it reaches the fleet anchors
-	// (no hostname check, as for enclaves) or verifies against the system
-	// roots with hostname verification.
+	// TrustAuto (the zero value): fleet anchors for attested modes, the system
+	// roots with hostname verification for AttestationNone.
 	TrustAuto TrustSelection = iota
-	// TrustFleet forces the fleet anchors (or CACertPath) in every mode.
+	// TrustFleet asks for the fleet anchors (or CACertPath). It is refused
+	// together with AttestationNone.
 	TrustFleet
 	// TrustPublic forces the system roots with hostname verification. It is
 	// refused together with an attested mode.
@@ -42,50 +43,60 @@ func (t TrustSelection) String() string {
 	}
 }
 
-// resolveTrust turns the options into the effective chain policy: whether
-// the fleet anchors (or the CACertPath certificates, which replace them
-// without changing the mode) are accepted and whether the public PKI is.
-func resolveTrust(opts *Options) (fleet, public bool, err error) {
-	switch opts.Trust {
-	case TrustFleet:
-		return true, false, nil
-	case TrustPublic:
-		if opts.Attestation != AttestationNone {
-			return false, false, fmt.Errorf("ratls: Trust=public is only valid with Attestation=none (an attested connection must chain to the fleet)")
+// ErrFleetWithoutEvidence is returned by Connect with AttestationNone when the
+// server presents a Privasys fleet certificate.
+var ErrFleetWithoutEvidence = errors.New("RA-TLS: this server is a Privasys enclave, and a connection without evidence cannot tell which one; use AttestationChallenge or AttestationDeterministic")
+
+// resolveTrust reports whether the server chain is checked against the public
+// PKI, for a connection without evidence, or against the fleet anchors (or the
+// CACertPath certificates, which replace them), for an attested one. Never both.
+func resolveTrust(opts *Options) (public bool, err error) {
+	if opts.Attestation != AttestationNone {
+		if opts.Trust == TrustPublic {
+			return false, errors.New("ratls: Trust=public is only valid with Attestation=none (an attested connection must chain to the fleet)")
 		}
-		return false, true, nil
-	default:
-		if opts.Attestation == AttestationNone {
-			return true, true, nil
-		}
-		return true, false, nil
+		return false, nil
 	}
+	switch {
+	case opts.Trust == TrustFleet:
+		return false, errors.New("ratls: Trust=fleet needs an attested mode: without evidence a fleet certificate does not say which enclave answered")
+	case opts.CACertPath != "":
+		return false, errors.New("ratls: CACertPath needs an attested mode: a connection without evidence is checked against the public PKI")
+	case opts.AcceptDevelopmentFleet:
+		return false, errors.New("ratls: AcceptDevelopmentFleet needs an attested mode: a connection without evidence is checked against the public PKI")
+	}
+	return true, nil
 }
 
-// verifyServerChain returns the VerifyPeerCertificate callback for the
-// resolved trust: the fleet check (no hostname), the public-PKI check (system
-// roots, hostname = serverName), or either.
-func verifyServerChain(fleetAnchors *x509.CertPool, acceptFleet, acceptPublic bool, serverName string) func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-	fleetCheck := verifyFleetChain(fleetAnchors)
-	return func(rawCerts [][]byte, verified [][]*x509.Certificate) error {
-		var fleetErr error
-		if acceptFleet {
-			if fleetErr = fleetCheck(rawCerts, verified); fleetErr == nil {
-				return nil
-			}
-			if !acceptPublic {
-				return fleetErr
-			}
-		}
-		if err := verifyPublicChain(rawCerts, serverName); err != nil {
-			if fleetErr != nil {
-				return fmt.Errorf("%w; and %v", fleetErr, err)
-			}
-			return err
-		}
-		return nil
+// serverChainCheck returns the VerifyPeerCertificate callback of a connection.
+func serverChainCheck(opts *Options, serverName string) (func(rawCerts [][]byte, _ [][]*x509.Certificate) error, error) {
+	public, err := resolveTrust(opts)
+	if err != nil {
+		return nil, err
 	}
+	if !public {
+		anchors, testPlatform, err := connectAnchors(opts)
+		if err != nil {
+			return nil, err
+		}
+		return explainTestPlatform(verifyFleetChain(anchors), testPlatform), nil
+	}
+	fleet, err := embeddedAnchors(privasysIntermediateCAPEM, privasysIntermediateCADevPEM)
+	if err != nil {
+		return nil, err
+	}
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		err := verifyPublicChain(rawCerts, serverName)
+		// Only names the refusal; a fleet chain is refused either way.
+		if err != nil && verifyFleetChain(fleet)(rawCerts, nil) == nil {
+			return ErrFleetWithoutEvidence
+		}
+		return err
+	}, nil
 }
+
+// publicRoots replaces the system roots in tests; nil means the system's.
+var publicRoots *x509.CertPool
 
 // verifyPublicChain verifies the presented chain against the system roots
 // with hostname verification, as the standard library would.
@@ -106,6 +117,7 @@ func verifyPublicChain(rawCerts [][]byte, serverName string) error {
 		intermediates.AddCert(c)
 	}
 	_, err := certs[0].Verify(x509.VerifyOptions{
+		Roots:         publicRoots,
 		Intermediates: intermediates,
 		DNSName:       serverName,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

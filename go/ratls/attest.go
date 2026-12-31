@@ -64,9 +64,9 @@ const (
 	// AttestationDeterministic asks for the runtime's cached quote, bound to
 	// the leaf key and a minute timestamp only (the "trust the TEE" tier).
 	AttestationDeterministic
-	// AttestationNone sends no request; the connection is tagged by the
-	// server as attestation-not-requested and VerifyCertificate checks the
-	// certificate extensions only.
+	// AttestationNone sends no request and is for hosts that are not enclaves:
+	// the server is checked against the public PKI with its host name, a fleet
+	// certificate is refused, and VerifyCertificate refuses the connection.
 	AttestationNone
 )
 

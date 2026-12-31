@@ -64,16 +64,13 @@ func embeddedAnchors(pems ...[]byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// connectAnchors returns the anchors of a connection. testPlatform is the
+// connectAnchors returns the anchors of an attested connection. testPlatform is the
 // development set when the connection does not accept it, only so that a
 // refusal can say so (explainTestPlatform); it never makes a chain acceptable.
 func connectAnchors(opts *Options) (anchors, testPlatform *x509.CertPool, err error) {
 	if opts.AcceptDevelopmentFleet {
 		if opts.CACertPath != "" {
 			return nil, nil, errors.New("ratls: AcceptDevelopmentFleet cannot be combined with CACertPath, which replaces the Privasys anchors")
-		}
-		if opts.Trust == TrustPublic {
-			return nil, nil, errors.New("ratls: AcceptDevelopmentFleet cannot be combined with Trust=public, which accepts no Privasys anchor")
 		}
 		anchors, err = embeddedAnchors(privasysIntermediateCAPEM, privasysIntermediateCADevPEM)
 		return anchors, nil, err

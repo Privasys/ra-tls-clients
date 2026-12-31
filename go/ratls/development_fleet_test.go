@@ -199,9 +199,10 @@ func TestAcceptDevelopmentFleetCombinations(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	for name, o := range map[string]*Options{
 		"CACertPath":  {AcceptDevelopmentFleet: true, CACertPath: "ca.pem"},
+		"no evidence": {AcceptDevelopmentFleet: true, Attestation: AttestationNone},
 		"TrustPublic": {AcceptDevelopmentFleet: true, Attestation: AttestationNone, Trust: TrustPublic},
 	} {
-		if _, err := Connect("127.0.0.1", port, o); err == nil || !strings.Contains(err.Error(), "AcceptDevelopmentFleet cannot be combined") {
+		if _, err := Connect("127.0.0.1", port, o); err == nil || !strings.Contains(err.Error(), "AcceptDevelopmentFleet") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -235,12 +236,10 @@ func TestTwoDevelopmentCAsWithTheSameName(t *testing.T) {
 	oldLeaf, renewedLeaf := testLeaf(t, old, oldKey), testLeaf(t, renewed, renewedKey)
 
 	for _, accept := range []bool{false, true} {
-		opts := &Options{AcceptDevelopmentFleet: accept}
-		anchors, testPlatform, err := connectAnchors(opts)
+		check, err := serverChainCheck(&Options{AcceptDevelopmentFleet: accept}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		check := explainTestPlatform(verifyServerChain(anchors, true, false, ""), testPlatform)
 		for name, chain := range map[string][][]byte{"old": {oldLeaf, old.Raw}, "renewed": {renewedLeaf, renewed.Raw}, "renewed, leaf only": {renewedLeaf}} {
 			if err := check(chain, nil); (err == nil) != accept || (!accept && !errors.Is(err, ErrTestPlatform)) {
 				t.Errorf("accept=%v, %s: %v", accept, name, err)

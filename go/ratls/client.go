@@ -1123,7 +1123,7 @@ type Options struct {
 	// test platform is refused with ErrTestPlatform. It widens the chain check
 	// and nothing else: a policy still refuses development images unless
 	// VerificationPolicy.AllowDebugImages is set. It cannot be combined with
-	// CACertPath or TrustPublic. Only the caller's code sets it: the library
+	// CACertPath or AttestationNone. Only the caller's code sets it: the library
 	// reads it from no environment variable and from nothing a server sends.
 	AcceptDevelopmentFleet bool
 	// Timeout is the connection/read timeout (default: 10s).
@@ -1301,24 +1301,20 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 	}
 
 	// Server chain: mandatory, against the Privasys fleet anchors or the
-	// certificates in CACertPath, or (unattested connections only) the
-	// public PKI; see TrustSelection. The standard library's own
-	// verification is disabled only so that verifyServerChain can run the
-	// chain check itself; it is never skipped.
-	acceptFleet, acceptPublic, err := resolveTrust(opts)
-	if err != nil {
-		return nil, err
-	}
-	anchors, testPlatform, err := connectAnchors(opts)
-	if err != nil {
-		return nil, err
-	}
+	// certificates in CACertPath, or (a connection without evidence) against
+	// the public PKI; see TrustSelection. The standard library's own
+	// verification is disabled only so that serverChainCheck's callback can
+	// run the chain check itself; it is never skipped.
 	serverName := opts.ServerName
 	if serverName == "" {
 		serverName = host
 	}
+	checkChain, err := serverChainCheck(opts, serverName)
+	if err != nil {
+		return nil, err
+	}
 	tlsConfig.InsecureSkipVerify = true
-	tlsConfig.VerifyPeerCertificate = explainTestPlatform(verifyServerChain(anchors, acceptFleet, acceptPublic, serverName), testPlatform)
+	tlsConfig.VerifyPeerCertificate = checkChain
 
 	// An IPv6 host needs brackets; one given with them already keeps them once.
 	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
