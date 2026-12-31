@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Org.BouncyCastle.Tls;
 using Privasys.RaTls.BouncyCastle;
@@ -289,6 +290,56 @@ public class BouncyCastleTests
         Assert.Contains("fleet anchor", e.Message);
         Assert.Null(client.TrustResolved);
         Assert.Equal(0, server.AttestCount);
+    }
+
+    // -- development fleet ---------------------------------------------------------
+
+    [Fact]
+    public void DevelopmentFleetIsAcceptedOnlyOnRequest()
+    {
+        using var chain = EnclaveChain();
+        using var other = MakeChain();
+        RaTlsClient Dial(BcFakeServer server, X509Certificate2Collection production, X509Certificate2Collection development, bool accept = false, X509Certificate2Collection? own = null)
+            => new("127.0.0.1", server.Port, new RaTlsClientOptions { AcceptDevelopmentFleet = accept, TrustAnchors = own }.UseBouncyCastle()) { AnchorSets = (production, development) };
+
+        // The server is on the test platform: refused by default, and the error says so.
+        using (var server = new BcFakeServer(chain))
+        {
+            server.Start();
+            using var client = Dial(server, other.Anchors, chain.Anchors);
+            var e = Assert.Throws<TestPlatformException>(() => client.Connect());
+            Assert.Equal("RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set AcceptDevelopmentFleet.", e.Message);
+            Assert.Null(client.TrustResolved);
+            Assert.Equal(0, server.AttestCount);
+        }
+        // Accepted with the option, which the result shows; the option keeps production.
+        foreach (var (production, development) in new[] { (other.Anchors, chain.Anchors), (chain.Anchors, other.Anchors) })
+        {
+            using var server = new BcFakeServer(chain);
+            server.Start();
+            using var client = Dial(server, production, development, accept: true);
+            client.Connect();
+            Assert.True(client.TestPlatformAccepted);
+            Assert.True(client.VerifyCertificate(TdxPolicy).TestPlatformAccepted);
+        }
+        // A production client does not carry the mark.
+        using (var server = new BcFakeServer(chain))
+        {
+            server.Start();
+            using var client = Dial(server, chain.Anchors, other.Anchors);
+            client.Connect();
+            Assert.False(client.TestPlatformAccepted);
+            Assert.False(client.VerifyCertificate(TdxPolicy).TestPlatformAccepted);
+        }
+        // Any other chain keeps its ordinary error, with the option too, and so does a caller's CA.
+        foreach (var (development, accept, own) in new[] { (other.Anchors, false, null), (other.Anchors, true, null), (chain.Anchors, false, other.Anchors) })
+        {
+            using var server = new BcFakeServer(chain);
+            server.Start();
+            using var client = Dial(server, other.Anchors, development, accept, own);
+            var e = Assert.Throws<RaTlsException>(() => client.Connect());
+            Assert.Contains("fleet anchor", e.Message);
+        }
     }
 
     [Fact]

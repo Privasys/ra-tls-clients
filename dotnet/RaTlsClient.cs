@@ -422,6 +422,8 @@ public sealed record CertInfo
     public IReadOnlyList<string> Extensions { get; init; } = Array.Empty<string>();
     /// <summary>A v1 certificate (evidence inside the certificate). A v2 verifier fails closed on it.</summary>
     public bool V1Leaf { get; init; }
+    /// <summary>The connection was opened with AcceptDevelopmentFleet, see <see cref="RaTlsClient.TestPlatformAccepted"/>.</summary>
+    public bool TestPlatformAccepted { get; init; }
     /// <summary>The evidence body of the connection (never from the certificate); on a V1Leaf, the unverified extension for display only.</summary>
     public QuoteInfo? Quote { get; init; }
     public byte[]? GpuEvidence { get; init; }
@@ -1015,6 +1017,15 @@ public sealed class RaTlsClientOptions
     public string? CaCertPath { get; set; }
     /// <summary>Fleet trust anchors given as certificates; takes precedence over <see cref="CaCertPath"/>. Never combined with <see cref="TrustMode.Public"/>.</summary>
     public X509Certificate2Collection? TrustAnchors { get; set; }
+    /// <summary>
+    /// Accept the machines of the Privasys test platform in addition to production. The default
+    /// is production only: a server of the test platform is refused with
+    /// <see cref="TestPlatformException"/>. The test platform runs development builds, so set
+    /// this only in a program that is meant for it, and never from an environment variable or
+    /// from anything a server sends. Cannot be combined with <see cref="TrustAnchors"/> or
+    /// <see cref="CaCertPath"/>, which replace the Privasys anchors, or with <see cref="TrustMode.Public"/>.
+    /// </summary>
+    public bool AcceptDevelopmentFleet { get; set; }
     /// <summary>Which verifier the server chain must satisfy: Auto (default), Fleet or Public, see <see cref="TrustMode"/>.</summary>
     public TrustMode Trust { get; set; } = TrustMode.Auto;
     /// <summary>Which TLS key exchange the connection accepts (default <see cref="KeyExchange.Prefer"/>). It covers this connection only: requests to the attestation servers use their own TLS.</summary>
@@ -1092,6 +1103,12 @@ public sealed class RaTlsClient : IDisposable
     private bool _fleetOnly;
     private TrustMode? _trustResolved;
     private string? _chainError;
+    // Set when the connection does not accept the test platform, only so that a refusal can
+    // say so; these never make a chain acceptable.
+    private X509Certificate2Collection? _testPlatform;
+    private RaTlsException? _refusal;
+    /// <summary>The embedded production and test platform anchors; tests replace them.</summary>
+    internal (X509Certificate2Collection Production, X509Certificate2Collection Development)? AnchorSets { get; set; }
     private Evidence? _evidence;
     private VerificationPolicy? _lastPolicy;
 
@@ -1106,6 +1123,13 @@ public sealed class RaTlsClient : IDisposable
     /// <summary>Public trust never carries an attested mode (no downgrade) nor fleet anchors it would not use.</summary>
     private static void ValidateTrust(RaTlsClientOptions o)
     {
+        if (o.AcceptDevelopmentFleet)
+        {
+            if (o.TrustAnchors is not null || o.CaCertPath is not null)
+                throw new ArgumentException("RaTlsClientOptions.AcceptDevelopmentFleet cannot be combined with TrustAnchors or CaCertPath, which replace the Privasys anchors", nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
+            if (o.Trust == TrustMode.Public)
+                throw new ArgumentException("RaTlsClientOptions.AcceptDevelopmentFleet cannot be combined with Trust Public, which accepts no Privasys anchor", nameof(RaTlsClientOptions.AcceptDevelopmentFleet));
+        }
         if (o.Trust != TrustMode.Public) return;
         if (o.Attestation != AttestationMode.None)
             throw new ArgumentException($"RaTlsClientOptions.Trust Public cannot be combined with attestation mode {o.Attestation}: an attested connection must chain to the fleet anchors", nameof(RaTlsClientOptions.Trust));
@@ -1130,6 +1154,13 @@ public sealed class RaTlsClient : IDisposable
     /// Public only ever appears with <see cref="AttestationMode.None"/>.
     /// </summary>
     public TrustMode? TrustResolved => _trustResolved;
+
+    /// <summary>
+    /// Whether this client was opened with <see cref="RaTlsClientOptions.AcceptDevelopmentFleet"/>,
+    /// so that a result can say "test platform accepted". It does not say which platform the
+    /// server belongs to.
+    /// </summary>
+    public bool TestPlatformAccepted => _options.AcceptDevelopmentFleet;
 
     /// <summary>
     /// The connection tag as the server records it, "none" | "deterministic" | "challenge":
@@ -1172,8 +1203,10 @@ public sealed class RaTlsClient : IDisposable
         ValidateTrust(_options);
         var publicOnly = _options.Trust == TrustMode.Public;
         _fleetOnly = _options.Trust == TrustMode.Fleet || _options.Attestation != AttestationMode.None;
-        _anchors = publicOnly ? null : _options.TrustAnchors
-            ?? (_options.CaCertPath is not null ? PrivasysTrustAnchors.FromPemFile(_options.CaCertPath) : PrivasysTrustAnchors.Load());
+        _anchors = null;
+        _testPlatform = null;
+        _refusal = null;
+        if (!publicOnly) SelectAnchors();
 
         var requireHybrid = _options.KeyExchange == KeyExchange.RequireHybrid;
         if (!Enum.IsDefined(_options.KeyExchange)) throw new RaTlsException($"ratls: unknown KeyExchange {(int)_options.KeyExchange}");
@@ -1211,11 +1244,46 @@ public sealed class RaTlsClient : IDisposable
 
             Attest(_options.Attestation, _options.Context);
         }
+        catch (RaTlsException) when (_refusal is not null)
+        {
+            // The transport reports the validator's text only.
+            Dispose();
+            throw _refusal;
+        }
         catch
         {
             Dispose();
             throw;
         }
+    }
+
+    /// <summary>The caller's anchors, else the embedded production ones, with the test platform's on request.</summary>
+    private void SelectAnchors()
+    {
+        _anchors = _options.TrustAnchors
+            ?? (_options.CaCertPath is not null ? PrivasysTrustAnchors.FromPemFile(_options.CaCertPath) : null);
+        if (_anchors is not null) return;
+        var (production, development) = AnchorSets ?? (PrivasysTrustAnchors.Load(), PrivasysTrustAnchors.LoadDevelopment());
+        _anchors = new X509Certificate2Collection(production);
+        if (_options.AcceptDevelopmentFleet) _anchors.AddRange(development);
+        else _testPlatform = development;
+    }
+
+    /// <summary>Whether the chain reaches the given anchors. Only used to choose the error of a refusal.</summary>
+    private static bool Reaches(X509Certificate2 leaf, X509Certificate2Collection presented, X509Certificate2Collection anchors)
+    {
+        try
+        {
+            RaTlsVerifier.VerifyFleetChain(leaf, presented, anchors);
+            return true;
+        }
+        catch (RaTlsException) { return false; }
+    }
+
+    private string Refuse(RaTlsException refusal)
+    {
+        _refusal = refusal;
+        return _chainError = refusal.Message;
     }
 
     /// <summary>
@@ -1247,6 +1315,8 @@ public sealed class RaTlsClient : IDisposable
         }
         catch (RaTlsException e)
         {
+            if (_testPlatform is not null && Reaches(leaf, presented, _testPlatform))
+                return Refuse(new TestPlatformException());
             if (_fleetOnly)
                 return _chainError = "RA-TLS: " + e.Message;
             // Auto without evidence: the public PKI verdict of the stack's own build is the
@@ -1408,9 +1478,10 @@ public sealed class RaTlsClient : IDisposable
     {
         if (_peerCert is null) throw new RaTlsException("no peer certificate");
         _lastPolicy = policy;
-        return _options.Attestation == AttestationMode.None
+        var info = _options.Attestation == AttestationMode.None
             ? RaTlsVerifier.VerifyCertificateExtensions(_peerCert, policy)
             : RaTlsVerifier.VerifyEvidence(_peerCert, _evidence, policy);
+        return info with { TestPlatformAccepted = _options.AcceptDevelopmentFleet };
     }
 
     // -- HTTP/1.1 -------------------------------------------------------------
@@ -1602,6 +1673,7 @@ public static class RaTlsPrinter
         Console.WriteLine($"  Sig Algo     : {info.SignatureAlgorithm}");
         Console.WriteLine($"  PubKey SHA256: {info.PubKeySha256}");
         Console.WriteLine($"  Attestation  : {info.Attestation.ToWire()}");
+        if (info.TestPlatformAccepted) Console.WriteLine("  Test platform accepted");
         if (info.V1Leaf) Console.WriteLine("  ** v1 certificate (evidence inside the certificate): rejected by a v2 verifier **");
 
         if (info.Quote is { } q)

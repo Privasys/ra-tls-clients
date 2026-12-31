@@ -30,6 +30,16 @@ public class RaTlsException : InvalidOperationException
 }
 
 /// <summary>
+/// The server belongs to the Privasys test platform and the client accepts production only,
+/// see <see cref="RaTlsClientOptions.AcceptDevelopmentFleet"/>. Nothing was sent to it.
+/// </summary>
+public sealed class TestPlatformException : RaTlsException
+{
+    public TestPlatformException()
+        : base("RA-TLS: this server is on the Privasys test platform, and this client accepts production only. To accept the test platform, set AcceptDevelopmentFleet.") { }
+}
+
+/// <summary>
 /// The connection required the hybrid post-quantum key exchange
 /// (<see cref="KeyExchange.RequireHybrid"/>) and did not negotiate it. Terminal: never answered
 /// by connecting again with <see cref="KeyExchange.Prefer"/>.

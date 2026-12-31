@@ -11,4 +11,7 @@
     <!-- The test project lives under tests/ and the Bouncy Castle transport under BouncyCastle/; keep their sources out of the library. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);tests/**;BouncyCastle/**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RaTlsClient.Tests" />
+  </ItemGroup>
 </Project>

@@ -171,10 +171,13 @@ public class CertificateTests
         using var other = MakeChain();
         var e = Assert.Throws<RaTlsException>(() => RaTlsVerifier.VerifyFleetChain(other.Leaf, new X509Certificate2Collection(other.Intermediate), anchors));
         Assert.Contains("fleet anchor", e.Message);
-        // The embedded Privasys anchors load and are two intermediates.
+        // The embedded anchors: production by default, the test platform's on their own. Told
+        // apart by certificate, not by name; the same two in every language.
         var embedded = PrivasysTrustAnchors.Load();
-        Assert.Equal(2, embedded.Count);
-        Assert.All(embedded.Cast<X509Certificate2>(), a => Assert.Contains("Intermediate", a.Subject));
+        Assert.Equal("d716dee7cf4b779c2cc8d4ee3496f40edb4ace1bc114dc304f6152333fb372a4",
+            Assert.Single(embedded).GetCertHashString(HashAlgorithmName.SHA256).ToLowerInvariant());
+        Assert.Equal("cd86514f1aeade29d1121f44bcf21650c6a9a9d1e203606f69865b1e2149009b",
+            Assert.Single(PrivasysTrustAnchors.LoadDevelopment()).GetCertHashString(HashAlgorithmName.SHA256).ToLowerInvariant());
         Assert.Throws<RaTlsException>(() => RaTlsVerifier.VerifyFleetChain(chain.Leaf, new X509Certificate2Collection(chain.Intermediate), embedded));
     }
 

@@ -59,13 +59,20 @@ public static class PrivasysTrustAnchors
         -----END CERTIFICATE-----
         """;
 
-    /// <summary>The embedded production and development intermediate CAs.</summary>
-    public static X509Certificate2Collection Load()
+    /// <summary>The embedded production intermediate CA, and only it: the default of every connection.</summary>
+    public static X509Certificate2Collection Load() => LoadOne(IntermediateCaPem);
+
+    /// <summary>
+    /// The embedded intermediate CA of the Privasys test platform, and only it: accepted in
+    /// addition to production with <see cref="RaTlsClientOptions.AcceptDevelopmentFleet"/>.
+    /// </summary>
+    public static X509Certificate2Collection LoadDevelopment() => LoadOne(IntermediateCaDevPem);
+
+    private static X509Certificate2Collection LoadOne(string pem)
     {
         var anchors = new X509Certificate2Collection();
-        anchors.ImportFromPem(IntermediateCaPem);
-        anchors.ImportFromPem(IntermediateCaDevPem);
-        if (anchors.Count != 2)
+        anchors.ImportFromPem(pem);
+        if (anchors.Count != 1)
             throw new RaTlsException("embedded Privasys trust anchor is not a valid PEM certificate");
         return anchors;
     }
