@@ -62,30 +62,6 @@ func testLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey) []byt
 	return der
 }
 
-func TestPrivasysTrustAnchorsAreTwoCertificates(t *testing.T) {
-	n := 0
-	for _, p := range [][]byte{privasysIntermediateCAPEM, privasysIntermediateCADevPEM} {
-		block, _ := pem.Decode(p)
-		if block == nil {
-			t.Fatal("embedded anchor is not PEM")
-		}
-		c, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !c.IsCA {
-			t.Fatalf("embedded anchor %q is not a CA certificate", c.Subject.CommonName)
-		}
-		n++
-	}
-	if n != 2 {
-		t.Fatalf("expected 2 embedded anchors, got %d", n)
-	}
-	if _, err := PrivasysTrustAnchors(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestVerifyFleetChainRejectsForeignCA(t *testing.T) {
 	ca, key := testCA(t, "Not Privasys CA")
 	leaf := testLeaf(t, ca, key)

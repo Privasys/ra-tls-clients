@@ -25,11 +25,11 @@ import (
 	"enclave-os-mini/clients/go/ratls"
 )
 
-// Default values for the Privasys dev environment.
+// Default values.
 const (
 	defaultHost             = "machine-id.privasys.org"
 	defaultPort             = 443
-	defaultCACert           = "../tests/certificates/privasys.root-ca.dev.crt"
+	defaultCACert           = ""
 	defaultAttestationURL   = ""
 	defaultAttestationToken = ""
 )
@@ -54,7 +54,8 @@ func main() {
 	// If any flags are provided, use non-interactive mode.
 	host := flag.String("host", "", "Server host")
 	port := flag.Int("port", 0, "Server port")
-	caCert := flag.String("ca-cert", "", "PEM CA certificate for chain verification (empty to skip)")
+	caCert := flag.String("ca-cert", "", "PEM CA certificate for chain verification (empty for the Privasys production CA)")
+	acceptDev := flag.Bool("accept-development-fleet", false, "accept the Privasys test platform in addition to production")
 	attestationURL := flag.String("attestation-server-url", "", "an attestation server asked in addition to Privasys's (or the operator's)")
 	attestationToken := flag.String("attestation-server-bearer-token", "", "bearer token for Privasys's attestation server (required)")
 	flag.Parse()
@@ -77,7 +78,7 @@ func main() {
 		} else {
 			*port = defaultPort
 		}
-		*caCert = prompt(reader, "CA certificate path (empty to skip)", defaultCACert)
+		*caCert = prompt(reader, "CA certificate path (empty for the Privasys production CA)", defaultCACert)
 		*attestationToken = prompt(reader, "Privasys attestation server bearer token", defaultAttestationToken)
 		*attestationURL = prompt(reader, "Attestation server URL to add to Privasys's (empty for none)", defaultAttestationURL)
 
@@ -123,7 +124,7 @@ func main() {
 		fmt.Printf("Attestation server: %s\n", *attestationURL)
 	}
 
-	opts := &ratls.Options{Attestation: ratls.AttestationDeterministic}
+	opts := &ratls.Options{Attestation: ratls.AttestationDeterministic, AcceptDevelopmentFleet: *acceptDev}
 	if *caCert != "" {
 		opts.CACertPath = *caCert
 	}

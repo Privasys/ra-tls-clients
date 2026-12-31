@@ -54,6 +54,8 @@ Each verified connection is tagged `X-Privasys-Attestation: none|deterministic|c
 
 The chain check follows the mode. An attested connection must chain to the Privasys fleet anchors (or a CA you supply); a valid public-PKI certificate for the same name cannot stand in. A connection that asks for no evidence (`none`) is an ordinary TLS connection as far as the chain is concerned, so a host that is not an enclave (the identity provider, for instance) verifies against the public PKI with the usual hostname check. Every SDK exposes a `trust` option: `auto` (the default described here), `fleet`, or `public` (refused with an attested mode).
 
+**Production by default.** From v2.0.0 a client accepts the machines of the Privasys production platform only. To reach the test platform as well, set `AcceptDevelopmentFleet` in the Go SDK's `ratls.Options`; without it a server of the test platform is refused with `ratls.ErrTestPlatform`. The option widens the chain check and nothing else, so a development image still needs `AllowDebugImages` on the policy. The library reads it from no environment variable. `Client.TestPlatformAccepted()` and `CertInfo.TestPlatformAccepted` say whether a connection was opened with it.
+
 ### Attestation servers
 
 Only an attestation server verifies a quote: it checks the signature, the collateral and the TCB. The measurement and `report_data` checks this library makes first are necessary, but they never stand in for it. The rules, in the Go SDK (from v1.0.0) and the Rust library and its mobile FFI (Python, TypeScript and .NET follow, and until then keep their pre-1.0 behaviour):
@@ -144,7 +146,7 @@ Press Enter to accept the default value shown in brackets.
 
   Host [machine-id.privasys.org]:
   Port [443]:
-  CA certificate path (empty to skip) [../tests/certificates/privasys.root-ca.dev.crt]:
+  CA certificate path (empty for the Privasys production CA):
   Privasys attestation server bearer token []:
   Attestation server URL to add to Privasys's (empty for none) []:
 ```
@@ -162,7 +164,8 @@ go run . --help
 |------|---------|-------------|
 | `--host` | `machine-id.privasys.org` | Server host |
 | `--port` | `443` | Server port |
-| `--ca-cert` | `../tests/certificates/privasys.root-ca.dev.crt` | PEM CA certificate (empty to skip) |
+| `--ca-cert` | *(empty)* | PEM CA certificate (empty for the Privasys production CA) |
+| `--accept-development-fleet` | `false` | Accept the Privasys test platform in addition to production |
 | `--attestation-server-url` | *(empty)* | An attestation server asked in addition to Privasys's (or the operator's) |
 | `--attestation-server-bearer-token` | *(empty)* | Bearer token for Privasys's attestation server (required: without it the quote cannot be verified) |
 

@@ -409,6 +409,9 @@ type CertInfo struct {
 	// Attestation is the mode the evidence was obtained in; AttestationNone
 	// when the connection carries no evidence.
 	Attestation AttestationMode
+	// TestPlatformAccepted reports that the connection was opened with
+	// Options.AcceptDevelopmentFleet; see Client.TestPlatformAccepted.
+	TestPlatformAccepted bool
 	// Evidence is the full evidence record (mode, tee, quote, context, exporter
 	// value, quote_time) after VerifyCertificate succeeded.
 	Evidence *Evidence
@@ -1074,7 +1077,9 @@ func (c *Client) VerifyCertificate(policy *VerificationPolicy) (CertInfo, error)
 	if c.mode == AttestationNone {
 		return CertInfo{}, errors.New("ratls: the connection was opened with AttestationNone: there is no evidence to verify, so it is refused")
 	}
-	return VerifyEvidence(c.peerCerts[0], c.evidence, policy)
+	info, err := VerifyEvidence(c.peerCerts[0], c.evidence, policy)
+	info.TestPlatformAccepted = c.testPlatformAccepted
+	return info, err
 }
 
 // ---------------------------------------------------------------------------
@@ -1107,12 +1112,20 @@ func decodeFrame(buf []byte) (payload []byte, consumed int, ok bool) {
 type Options struct {
 	// CACertPath is the path to a PEM file whose certificates become the
 	// trust anchors for the server chain. If empty, the embedded Privasys
-	// intermediate CAs (production and development) are used; see
-	// PrivasysTrustAnchors. The chain check is mandatory in both cases and
+	// production intermediate CA is used; see PrivasysTrustAnchors and
+	// AcceptDevelopmentFleet. The chain check is mandatory in both cases and
 	// does not include hostname verification (RA-TLS peers are commonly
 	// dialled by IP; the identity is the quote and the app identity in the
 	// certificate).
 	CACertPath string
+	// AcceptDevelopmentFleet accepts the machines of the Privasys test platform
+	// in addition to production. The default is production only: a server of the
+	// test platform is refused with ErrTestPlatform. It widens the chain check
+	// and nothing else: a policy still refuses development images unless
+	// VerificationPolicy.AllowDebugImages is set. It cannot be combined with
+	// CACertPath or TrustPublic. Only the caller's code sets it: the library
+	// reads it from no environment variable and from nothing a server sends.
+	AcceptDevelopmentFleet bool
 	// Timeout is the connection/read timeout (default: 10s).
 	Timeout time.Duration
 	// ClientCert is an optional TLS client certificate for mutual RA-TLS
@@ -1179,6 +1192,8 @@ type Client struct {
 	presentedCert  *tls.Certificate
 	context        []byte
 	lastPolicy     *VerificationPolicy
+
+	testPlatformAccepted bool
 }
 
 // RATLSALPNProto is the ALPN protocol identifier advertised by every
@@ -1268,6 +1283,8 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 		hostHeader:     opts.ServerName,
 		clientEvidence: opts.ClientEvidence,
 		context:        opts.Context,
+
+		testPlatformAccepted: opts.AcceptDevelopmentFleet,
 	}
 	if opts.GetClientCertificate != nil {
 		get := opts.GetClientCertificate
@@ -1292,10 +1309,7 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	anchors, err := PrivasysTrustAnchors()
-	if opts.CACertPath != "" {
-		anchors, err = trustAnchorsFromFile(opts.CACertPath)
-	}
+	anchors, testPlatform, err := connectAnchors(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1304,7 +1318,7 @@ func Connect(host string, port int, opts *Options) (*Client, error) {
 		serverName = host
 	}
 	tlsConfig.InsecureSkipVerify = true
-	tlsConfig.VerifyPeerCertificate = verifyServerChain(anchors, acceptFleet, acceptPublic, serverName)
+	tlsConfig.VerifyPeerCertificate = explainTestPlatform(verifyServerChain(anchors, acceptFleet, acceptPublic, serverName), testPlatform)
 
 	// An IPv6 host needs brackets; one given with them already keeps them once.
 	addr := net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
@@ -1356,6 +1370,15 @@ func (c *Client) NetConn() net.Conn {
 	return c.nc
 }
 
+// TestPlatformAccepted reports whether this connection was opened with
+// Options.AcceptDevelopmentFleet, so that a service that has it on by mistake
+// can be found. It says what the client accepts, not where the server is. It
+// is false for a connection the container's manager made, as the manager's own
+// setting applies there.
+func (c *Client) TestPlatformAccepted() bool {
+	return c.testPlatformAccepted
+}
+
 // ManagerTunnel reports whether the container's manager made this connection
 // (EgressIdentity.Connect).
 func (c *Client) ManagerTunnel() bool {
@@ -1400,6 +1423,7 @@ func (c *Client) InspectCert() CertInfo {
 		return CertInfo{}
 	}
 	info := InspectCertificate(c.peerCerts[0])
+	info.TestPlatformAccepted = c.testPlatformAccepted
 	if c.evidence != nil {
 		info.Quote = quoteInfoOf(c.evidence)
 		info.GPUEvidence = c.evidence.GPUEvidence
@@ -1762,6 +1786,9 @@ func PrintCertInfo(info CertInfo) {
 	fmt.Printf("  Not After    : %s\n", info.NotAfter.Format(time.RFC3339))
 	fmt.Printf("  Sig Algo     : %s\n", info.SigAlgo)
 	fmt.Printf("  PubKey SHA256: %s\n", info.PubKeySHA256)
+	if info.TestPlatformAccepted {
+		fmt.Println("  Test platform accepted")
+	}
 
 	if info.Quote != nil {
 		q := info.Quote

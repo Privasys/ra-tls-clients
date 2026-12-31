@@ -68,8 +68,8 @@ type egressPeerWire struct {
 // Connect asks the container's manager to open a mutual RA-TLS connection to
 // host:port with this container's identity, and returns it as a Client over a
 // plaintext tunnel through the manager. Options keeps its meaning, except
-// that the manager's trust anchors apply (CACertPath, Trust and the client
-// certificate fields are ignored) and AttestationNone is refused: a tunnel is
+// that the manager's trust anchors apply (CACertPath, AcceptDevelopmentFleet,
+// Trust and the client certificate fields are ignored) and AttestationNone is refused: a tunnel is
 // always attested. Context, when set, is the challenge the manager binds the
 // evidence to, as on a direct connection. Re-attestation is not available on
 // a tunnel; open a new one.
