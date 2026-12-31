@@ -714,12 +714,14 @@ def test_present_message_and_ack():
             rc.check_present_ack(bad)
 
 
-def test_embedded_anchors_load():
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.load_verify_locations(cadata=rc.PRIVASYS_TRUST_ANCHORS_PEM)
-    subjects = {tuple(x[0] for x in c["subject"]) for c in ctx.get_ca_certs()}
-    names = {dict(s).get("commonName") for s in subjects}
-    assert names == {"Privasys Intermediate CA", "Privasys Ltd Intermediate CA (DEV)"}
+def test_embedded_anchors():
+    # Production by default, the test platform's in a constant of its own.
+    # Told apart by certificate, not by name; the same two in every language.
+    for pem, fingerprint in (
+        (rc.PRIVASYS_TRUST_ANCHORS_PEM, "d716dee7cf4b779c2cc8d4ee3496f40edb4ace1bc114dc304f6152333fb372a4"),
+        (rc.PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM, "cd86514f1aeade29d1121f44bcf21650c6a9a9d1e203606f69865b1e2149009b"),
+    ):
+        assert [hashlib.sha256(der).hexdigest() for der in rc._pem_certificates(pem.encode())] == [fingerprint]
 
 
 # ---------------------------------------------------------------------------
@@ -1229,6 +1231,53 @@ def test_trust_option_validation():
     assert client.trust is TrustMode.PUBLIC and client.trust_resolved is None
     assert RaTlsClient("127.0.0.1", 1).trust is TrustMode.AUTO
     assert RaTlsClient("127.0.0.1", 1, trust=TrustMode.FLEET).trust is TrustMode.FLEET
+
+
+def _client_with_anchors(port, production, development, **kwargs):
+    """A client whose embedded anchors are the given PEM files."""
+    client = RaTlsClient("127.0.0.1", port, **kwargs)
+    client._anchor_sets = lambda: (production.read_text(), development.read_text())
+    return client
+
+
+@pytest.mark.parametrize("backend", [TlsBackend.STDLIB, pytest.param(TlsBackend.PYOPENSSL, marks=needs_pyopenssl)])
+def test_development_fleet(pki, server, backend):
+    inter, other, root = (pki["dir"] / f"{n}.pem" for n in ("intermediate", "other", "root"))
+    # The server is on the test platform: refused by default, and the error says so.
+    with pytest.raises(rc.TestPlatformError, match="this server is on the Privasys test platform, and this client "
+                                                   "accepts production only.*set accept_development_fleet"):
+        _client_with_anchors(server.port, other, inter, tls_backend=backend).connect()
+    assert server.attest_calls == 0
+    # Accepted with the option, which the result shows.
+    with _client_with_anchors(server.port, other, inter, tls_backend=backend,
+                              accept_development_fleet=True) as client:
+        assert client.test_platform_accepted and client.trust_resolved is TrustMode.FLEET
+        assert client.verify_certificate(POLICY).test_platform_accepted
+    # The option keeps production, and a production client does not carry the mark.
+    with _client_with_anchors(server.port, inter, other, tls_backend=backend, accept_development_fleet=True):
+        pass
+    with _client_with_anchors(server.port, inter, other, tls_backend=backend) as client:
+        assert not client.test_platform_accepted
+        assert not client.verify_certificate(POLICY).test_platform_accepted
+    # Any other chain keeps its ordinary error, with the option too, and so does a caller's CA.
+    refused = [_client_with_anchors(server.port, other, other, tls_backend=backend, accept_development_fleet=opt)
+               for opt in (False, True)]
+    refused.append(_client_with_anchors(server.port, other, inter, tls_backend=backend, ca_cert=str(other)))
+    for client in refused:
+        with pytest.raises(ssl.SSLCertVerificationError) as err:
+            client.connect()
+        assert not isinstance(err.value, rc.TestPlatformError)
+
+
+def test_development_fleet_option_validation():
+    with pytest.raises(ValueError, match="accept_development_fleet cannot be combined with ca_cert"):
+        RaTlsClient("127.0.0.1", 1, ca_cert="anchor.pem", accept_development_fleet=True)
+    with pytest.raises(ValueError, match='accept_development_fleet cannot be combined with trust "public"'):
+        RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC, attestation=AttestationMode.NONE,
+                    accept_development_fleet=True)
+    for value in ("true", 1, None):
+        with pytest.raises(ValueError, match="must be True or False"):
+            RaTlsClient("127.0.0.1", 1, accept_development_fleet=value)  # type: ignore[arg-type]
 
 
 @pytest.fixture

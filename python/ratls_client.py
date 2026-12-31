@@ -45,13 +45,17 @@ recipe itself is also implemented in pure Python (``tls_exporter``,
 so that callers with another TLS stack can compute ``hctx`` themselves.
 
 Chain check (``TrustMode``): an attested connection must chain to one of the
-embedded Privasys intermediate CAs (production and development) or to the
-certificates of a caller-supplied PEM file, without hostname verification:
+embedded Privasys intermediate CAs or to the certificates of a caller-supplied
+PEM file, without hostname verification:
 peers are dialled by IP, the identity is measurement plus app id. With no
 evidence requested the default trust mode AUTO also accepts the system's
 public PKI roots with ordinary hostname verification, so a host that is not an
 enclave (privasys.id, the identity provider) is reachable through the same
 client. An attested mode is never downgraded to public PKI.
+
+The embedded anchors are production only. ``accept_development_fleet=True``
+accepts the machines of the Privasys test platform as well; without it, a
+connection to one fails with ``TestPlatformError`` before anything is sent.
 
 The module depends on the standard library only; pyOpenSSL is optional and
 detected at import time (``HAVE_PYOPENSSL``).
@@ -130,7 +134,7 @@ __all__ = [
     "ExpectedOid", "VerificationPolicy", "QuoteVerificationConfig", "QuoteVerificationResult",
     "QuoteVerificationStatus", "TCBStatus", "GPUAttestationResult",
     "DepTdxMeasurement", "DepMeasurement", "DependencyEntry", "DependencySet",
-    "RaTlsClient", "PRIVASYS_TRUST_ANCHORS_PEM",
+    "RaTlsClient", "TestPlatformError", "PRIVASYS_TRUST_ANCHORS_PEM", "PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM",
     "inspect_der_certificate", "print_cert_info", "verify_evidence", "verify_certificate_extensions",
     "expected_report_data", "client_report_data", "quote_report_data", "check_quote_time",
     "platform_allowed", "PlatformIdentity", "platform_identity_from_quote",
@@ -223,7 +227,24 @@ D3EbYsQKbQUs
 -----END CERTIFICATE-----
 """
 
-PRIVASYS_TRUST_ANCHORS_PEM = PRIVASYS_INTERMEDIATE_CA_PEM + PRIVASYS_INTERMEDIATE_CA_DEV_PEM
+# The embedded production anchors, and only those: the default of every
+# connection.
+PRIVASYS_TRUST_ANCHORS_PEM = PRIVASYS_INTERMEDIATE_CA_PEM
+
+# The embedded anchors of the Privasys test platform, and only those: accepted
+# in addition to production with ``accept_development_fleet``.
+PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM = PRIVASYS_INTERMEDIATE_CA_DEV_PEM
+
+
+class TestPlatformError(ssl.SSLCertVerificationError):
+    """The server belongs to the Privasys test platform and the client accepts
+    production only. Nothing was sent to it."""
+
+    __test__ = False  # not a pytest class
+
+    def __init__(self) -> None:
+        super().__init__("RA-TLS: this server is on the Privasys test platform, and this client accepts "
+                         "production only. To accept the test platform, set accept_development_fleet.")
 
 
 # ---------------------------------------------------------------------------
@@ -680,6 +701,9 @@ class CertInfo:
     gpu_evidence: Optional[bytes] = None
     attestation: AttestationMode = AttestationMode.NONE
     evidence: Optional[Evidence] = None
+    # The connection was opened with accept_development_fleet, see
+    # RaTlsClient.test_platform_accepted.
+    test_platform_accepted: bool = False
     custom_oids: list[OidExtension] = field(default_factory=list)
     quote_verification: Optional[QuoteVerificationResult] = None
     gpu_attestation: Optional[GPUAttestationResult] = None
@@ -1801,6 +1825,20 @@ class RaTlsClient:
     client_evidence : callable producing this client's own evidence when the
         server requires it on a mutual leg (``ClientEvidenceRequest`` in,
         ``ClientEvidence`` out). Needs the pyOpenSSL transport.
+    accept_development_fleet : accept the machines of the Privasys test
+        platform in addition to production. The default is production only: a
+        server of the test platform is refused with ``TestPlatformError``. The
+        test platform runs development builds, so set this only in a program
+        that is meant for it, and never from an environment variable or from
+        anything a server sends. Cannot be combined with ``ca_cert``, which
+        replaces the Privasys anchors, or with ``TrustMode.PUBLIC``.
+
+    A refusal costs a second connection
+    -----------------------------------
+    CPython's ``ssl`` module does not hand over the chain of a handshake it
+    refused. To name the test platform in the error, the client connects once
+    more with that platform's anchors alone, sends nothing and closes it. The
+    outcome only chooses the error; the connection is refused either way.
 
     AUTO without evidence and the second connection
     -----------------------------------------------
@@ -1820,7 +1858,8 @@ class RaTlsClient:
                  trust: TrustMode = TrustMode.AUTO, tls_backend: TlsBackend = TlsBackend.AUTO,
                  context: Optional[bytes] = None, client_cert: Optional[str] = None,
                  client_key: Optional[str] = None,
-                 client_evidence: Optional[ClientEvidenceSource] = None):
+                 client_evidence: Optional[ClientEvidenceSource] = None,
+                 accept_development_fleet: bool = False):
         if not isinstance(trust, TrustMode):
             raise ValueError(f"unknown trust mode {trust!r}")
         if not isinstance(tls_backend, TlsBackend):
@@ -1834,6 +1873,16 @@ class RaTlsClient:
                                  f'the fleet anchors')
             if ca_cert is not None:
                 raise ValueError('ca_cert is a fleet anchor and cannot be combined with trust "public"')
+        if not isinstance(accept_development_fleet, bool):
+            raise ValueError("accept_development_fleet must be True or False")
+        if accept_development_fleet:
+            if ca_cert is not None:
+                raise ValueError("accept_development_fleet cannot be combined with ca_cert, "
+                                 "which replaces the Privasys anchors")
+            if trust is TrustMode.PUBLIC:
+                raise ValueError('accept_development_fleet cannot be combined with trust "public", '
+                                 'which accepts no Privasys anchor')
+        self._accept_development_fleet = accept_development_fleet
         if context is not None and len(context) != CONTEXT_LEN:
             raise ValueError(f"context must be {CONTEXT_LEN} bytes")
         self.host, self.port, self.ca_cert, self.timeout = host, port, ca_cert, timeout
@@ -1869,11 +1918,29 @@ class RaTlsClient:
         name = self.server_name or self.host
         return None if _is_ip_literal(name) else name
 
+    def _anchor_sets(self) -> tuple[str, str]:
+        """The embedded production and test platform anchors (PEM); tests replace them."""
+        return PRIVASYS_TRUST_ANCHORS_PEM, PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM
+
     def _anchors_pem(self) -> bytes:
         if self.ca_cert:
             with open(self.ca_cert, "rb") as f:
                 return f.read()
-        return PRIVASYS_TRUST_ANCHORS_PEM.encode("ascii")
+        production, development = self._anchor_sets()
+        return (production + (development if self._accept_development_fleet else "")).encode("ascii")
+
+    def _server_reaches(self, anchors_pem: str) -> bool:
+        """Whether the server's chain reaches the given anchors, on a separate
+        connection that sends nothing and is closed at once. It only chooses
+        the error of a connection already refused."""
+        ctx = self._partial_chain_context()
+        ctx.load_verify_locations(cadata=anchors_pem)
+        try:
+            with socket.create_connection((self.host, self.port), timeout=self.timeout) as raw:
+                with ctx.wrap_socket(raw, server_hostname=self.server_name or self.host):
+                    return True
+        except (OSError, ValueError):
+            return False
 
     @staticmethod
     def _common_context(ctx: ssl.SSLContext) -> ssl.SSLContext:
@@ -1885,20 +1952,25 @@ class RaTlsClient:
         ctx.set_alpn_protocols([RATLS_ALPN_PROTO, "http/1.1"])
         return ctx
 
-    def _fleet_context(self) -> ssl.SSLContext:
-        """The fleet anchors (or ``ca_cert``), partial chains allowed, no hostname check."""
+    def _partial_chain_context(self) -> ssl.SSLContext:
+        """A context without anchors yet: partial chains allowed, no hostname check."""
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_REQUIRED
         # The anchors are intermediates, not self-signed roots.
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        return self._common_context(ctx)
+
+    def _fleet_context(self) -> ssl.SSLContext:
+        """The fleet anchors (or ``ca_cert``), partial chains allowed, no hostname check."""
+        ctx = self._partial_chain_context()
         if self.ca_cert:
             ctx.load_verify_locations(cafile=self.ca_cert)
         else:
-            ctx.load_verify_locations(cadata=PRIVASYS_TRUST_ANCHORS_PEM)
+            ctx.load_verify_locations(cadata=self._anchors_pem().decode("ascii"))
         if self.client_cert:
             ctx.load_cert_chain(self.client_cert, self.client_key)
-        return self._common_context(ctx)
+        return ctx
 
     def _public_context(self) -> ssl.SSLContext:
         """The system's public PKI roots with hostname verification (the ordinary HTTPS check)."""
@@ -1973,6 +2045,25 @@ class RaTlsClient:
             raise
 
     def connect(self) -> None:
+        try:
+            self._connect_checked()
+        except ssl.SSLCertVerificationError as exc:
+            # Say so when the default anchors refused the test platform.
+            if (self.trust is not TrustMode.PUBLIC and not self.ca_cert and not self._accept_development_fleet
+                    and self._server_reaches(self._anchor_sets()[1])):
+                raise TestPlatformError() from exc
+            raise
+        try:
+            # Evidence exchange, before any application data. A failure closes
+            # the connection: a caller never gets a client whose evidence is
+            # missing in a mode that asked for it.
+            self._attest(self.attestation)
+        except BaseException:
+            self.close()
+            raise
+
+    def _connect_checked(self) -> None:
+        """The handshake with the chain check of the trust mode."""
         public_only = self.trust is TrustMode.PUBLIC
         fleet_only = self.trust is TrustMode.FLEET or self.attestation is not AttestationMode.NONE
         if self.backend is TlsBackend.PYOPENSSL:
@@ -2000,14 +2091,6 @@ class RaTlsClient:
                         f'PKI root for "{identity}" (trust auto, no evidence requested): '
                         f'fleet: {fleet_err}; public: {public_err}') from public_err
                 self._trust_resolved = TrustMode.PUBLIC
-        try:
-            # Evidence exchange, before any application data. A failure closes
-            # the connection: a caller never gets a client whose evidence is
-            # missing in a mode that asked for it.
-            self._attest(self.attestation)
-        except BaseException:
-            self.close()
-            raise
 
     def close(self) -> None:
         if self._tls is not None:
@@ -2115,6 +2198,13 @@ class RaTlsClient:
         return self._trust_resolved
 
     @property
+    def test_platform_accepted(self) -> bool:
+        """Whether this client was opened with ``accept_development_fleet``, so
+        that a result can say "test platform accepted". It does not say which
+        platform the server belongs to."""
+        return self._accept_development_fleet
+
+    @property
     def tls_version(self) -> str:
         return self._tls.version() if self._tls else ""
 
@@ -2155,8 +2245,11 @@ class RaTlsClient:
             raise ValueError("no peer certificate")
         self._last_policy = policy
         if self.attestation is AttestationMode.NONE:
-            return verify_certificate_extensions(self._peer_der, policy)
-        return verify_evidence(self._peer_der, self._evidence, policy)
+            info = verify_certificate_extensions(self._peer_der, policy)
+        else:
+            info = verify_evidence(self._peer_der, self._evidence, policy)
+        info.test_platform_accepted = self._accept_development_fleet
+        return info
 
     # -- HTTP/1.1 over the verified connection ---------------------------------
 
@@ -2317,6 +2410,8 @@ def print_cert_info(info: CertInfo) -> None:
     print(f"  Sig Algo     : {info.sig_algo}")
     print(f"  PubKey SHA256: {info.pubkey_sha256}")
     print(f"  Attestation  : {info.attestation.value}")
+    if info.test_platform_accepted:
+        print("  Test platform accepted")
     if info.v1_leaf:
         print("  ** v1 leaf: evidence inside the certificate, rejected by a v2 verifier **")
 
