@@ -2114,6 +2114,8 @@ pub mod fleet {
     pub(crate) struct AnchorSets {
         pub production: String,
         pub development: String,
+        /// The public PKI roots, for a connection without evidence.
+        pub public: Arc<RootCertStore>,
     }
 
     impl AnchorSets {
@@ -2121,6 +2123,7 @@ pub mod fleet {
             Self {
                 production: PRIVASYS_INTERMEDIATE_CA_PEM.into(),
                 development: PRIVASYS_INTERMEDIATE_CA_DEV_PEM.into(),
+                public: public_trust_anchors(),
             }
         }
     }
@@ -2276,33 +2279,34 @@ pub mod fleet {
     /// Standard verification against the public PKI roots, hostname
     /// included (what a browser does).
     pub fn public_verifier() -> io::Result<Arc<WebPkiServerVerifier>> {
-        WebPkiServerVerifier::builder_with_provider(
-            public_trust_anchors(),
-            Arc::new(default_provider()),
-        )
-        .build()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{:?}", e)))
+        verifier_of(public_trust_anchors())
     }
 
-    /// Accepts a chain that reaches the fleet anchors (no name check) or
-    /// verifies against the public PKI with the name check: the chain policy
-    /// of an unattested connection under [`super::TrustSelection::Auto`].
+    fn verifier_of(roots: Arc<RootCertStore>) -> io::Result<Arc<WebPkiServerVerifier>> {
+        WebPkiServerVerifier::builder_with_provider(roots, Arc::new(default_provider()))
+            .build()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{:?}", e)))
+    }
+
+    /// The chain check of a connection without evidence: the public PKI with
+    /// the name check. A fleet certificate is refused either way; the fleet
+    /// anchors here only name that refusal ([`super::FleetWithoutEvidence`]).
     #[derive(Debug)]
-    pub struct EitherVerifier {
-        fleet: FleetVerifier,
+    pub(crate) struct NoEvidenceVerifier {
         public: Arc<WebPkiServerVerifier>,
+        fleet: FleetVerifier,
     }
 
-    impl EitherVerifier {
-        pub fn new(fleet: FleetVerifier) -> io::Result<Self> {
+    impl NoEvidenceVerifier {
+        pub fn new(sets: &AnchorSets) -> io::Result<Self> {
             Ok(Self {
-                fleet,
-                public: public_verifier()?,
+                public: verifier_of(sets.public.clone())?,
+                fleet: FleetVerifier::new(anchors_of(&[&sets.production, &sets.development])?)?,
             })
         }
     }
 
-    impl ServerCertVerifier for EitherVerifier {
+    impl ServerCertVerifier for NoEvidenceVerifier {
         fn verify_server_cert(
             &self,
             end_entity: &CertificateDer<'_>,
@@ -2311,7 +2315,7 @@ pub mod fleet {
             ocsp_response: &[u8],
             now: UnixTime,
         ) -> Result<ServerCertVerified, Error> {
-            let fleet_err = match self.fleet.verify_server_cert(
+            let public_err = match self.public.verify_server_cert(
                 end_entity,
                 intermediates,
                 server_name,
@@ -2321,13 +2325,15 @@ pub mod fleet {
                 Ok(v) => return Ok(v),
                 Err(e) => e,
             };
-            self.public
+            let fleet = self
+                .fleet
                 .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-                .map_err(|public_err| {
-                    Error::General(format!(
-                        "chain reaches neither a Privasys fleet anchor ({fleet_err}) nor the public PKI ({public_err})"
-                    ))
-                })
+                .is_ok();
+            Err(if fleet {
+                refusal(super::FleetWithoutEvidence)
+            } else {
+                public_err
+            })
         }
 
         fn verify_tls12_signature(
@@ -2424,17 +2430,19 @@ pub mod fleet {
 /// key, the chain proves the key was minted for a fleet member, and a valid
 /// public-PKI certificate for the same name (a gateway's terminate path, or any
 /// CA) must not be able to stand in. A connection that asks for no evidence
-/// ([`AttestationMode::None`]) is an ordinary TLS connection as far as the
-/// chain is concerned: hosts that are not enclaves, such as the identity
-/// provider, present public-PKI certificates and never chain to the fleet.
+/// ([`AttestationMode::None`]) is an ordinary TLS connection: it must verify
+/// against the public PKI for the name it was opened for, as the identity
+/// provider does. It never accepts a fleet certificate: the fleet check ignores
+/// the host name, so without evidence any enclave could answer for any other
+/// ([`FleetWithoutEvidence`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrustSelection {
-    /// Fleet anchors for attested modes; for [`AttestationMode::None`] the
-    /// chain is accepted when it reaches the fleet anchors (no name check) or
-    /// verifies against the public PKI roots with the name check.
+    /// Fleet anchors for attested modes, the public PKI roots with the name
+    /// check for [`AttestationMode::None`].
     #[default]
     Auto,
-    /// The fleet anchors (or the CA file) in every mode.
+    /// The fleet anchors (or the CA file). Refused with
+    /// [`AttestationMode::None`].
     Fleet,
     /// The public PKI roots with the name check. Refused with an attested mode.
     Public,
@@ -2500,6 +2508,26 @@ pub fn is_test_platform(e: &io::Error) -> bool {
         .map_or(false, |inner| inner.is::<TestPlatform>())
 }
 
+/// The error a connection with [`AttestationMode::None`] fails with when the
+/// server presents a Privasys fleet certificate. Recognise it in the returned
+/// `io::Error` with [`is_fleet_without_evidence`].
+#[derive(Debug)]
+pub struct FleetWithoutEvidence;
+
+impl std::fmt::Display for FleetWithoutEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RA-TLS: this server is a Privasys enclave, and a connection without evidence cannot tell which one; use AttestationMode::Challenge or AttestationMode::Deterministic")
+    }
+}
+
+impl std::error::Error for FleetWithoutEvidence {}
+
+/// Whether `e` is a [`FleetWithoutEvidence`] failure.
+pub fn is_fleet_without_evidence(e: &io::Error) -> bool {
+    e.get_ref()
+        .map_or(false, |inner| inner.is::<FleetWithoutEvidence>())
+}
+
 /// The error a connection fails with when [`KeyExchange::RequireHybrid`] is
 /// set and the hybrid post-quantum group was not negotiated. It is terminal:
 /// a caller never answers it by connecting again with [`KeyExchange::Prefer`],
@@ -2544,7 +2572,7 @@ pub struct ConnectOptions {
     /// test platform is refused with [`TestPlatform`]. It widens the chain
     /// check and nothing else: a policy still refuses development images
     /// unless it allows them. It cannot be combined with `ca_cert_pem` or
-    /// [`TrustSelection::Public`]. Only the caller's code sets it: the library
+    /// [`AttestationMode::None`]. Only the caller's code sets it: the library
     /// reads it from no environment variable and from nothing a server sends.
     pub accept_development_fleet: bool,
     /// What to ask the server for after the handshake. Default: challenge.
@@ -2700,48 +2728,48 @@ impl RaTlsClient {
         Ok(client)
     }
 
-    /// The `ClientConfig` builder shared by every constructor: server chain
-    /// verified against the Privasys fleet anchors, or against the
-    /// certificates in `ca_cert_pem` when one is given. TLS 1.3 only: the
+    /// The server chain check: the Privasys fleet anchors, or the certificates
+    /// in `ca_cert_pem`, for an attested connection; the public PKI for one
+    /// without evidence. Never both.
+    fn chain_verifier(
+        opts: &ConnectOptions,
+        sets: &fleet::AnchorSets,
+    ) -> io::Result<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
+        let refuse = |m: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, m));
+        if opts.attestation == AttestationMode::None {
+            if opts.trust == TrustSelection::Fleet {
+                return refuse("TrustSelection::Fleet needs an attested mode: without evidence a fleet certificate does not say which enclave answered");
+            }
+            if opts.ca_cert_pem.is_some() {
+                return refuse("ca_cert_pem needs an attested mode: a connection without evidence is checked against the public PKI");
+            }
+            if opts.accept_development_fleet {
+                return refuse("accept_development_fleet needs an attested mode: a connection without evidence is checked against the public PKI");
+            }
+            return Ok(Arc::new(fleet::NoEvidenceVerifier::new(sets)?));
+        }
+        if opts.trust == TrustSelection::Public {
+            return refuse("TrustSelection::Public is only valid with AttestationMode::None (an attested connection must chain to the fleet)");
+        }
+        if opts.accept_development_fleet && opts.ca_cert_pem.is_some() {
+            return refuse("accept_development_fleet cannot be combined with ca_cert_pem, which replaces the Privasys anchors");
+        }
+        Ok(Arc::new(fleet::fleet_verifier(
+            opts.ca_cert_pem.as_deref(),
+            opts.accept_development_fleet,
+            sets,
+        )?))
+    }
+
+    /// The `ClientConfig` builder shared by every constructor, with
+    /// [`RaTlsClient::chain_verifier`] as its chain check. TLS 1.3 only: the
     /// exporter of the challenge mode needs it.
     fn config_builder(
         opts: &ConnectOptions,
         sets: &fleet::AnchorSets,
     ) -> io::Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>> {
-        let (attestation, key_exchange) = (opts.attestation, opts.key_exchange);
-        if opts.accept_development_fleet
-            && (opts.ca_cert_pem.is_some() || opts.trust == TrustSelection::Public)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "accept_development_fleet cannot be combined with ca_cert_pem, which replaces the Privasys anchors, or with TrustSelection::Public, which accepts none",
-            ));
-        }
-        let fleet_verifier = fleet::fleet_verifier(
-            opts.ca_cert_pem.as_deref(),
-            opts.accept_development_fleet,
-            sets,
-        )?;
-        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = match opts.trust {
-            TrustSelection::Fleet => Arc::new(fleet_verifier),
-            TrustSelection::Public => {
-                if attestation != AttestationMode::None {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "TrustSelection::Public is only valid with AttestationMode::None (an attested connection must chain to the fleet)",
-                    ));
-                }
-                fleet::public_verifier()?
-            }
-            TrustSelection::Auto => {
-                if attestation == AttestationMode::None {
-                    Arc::new(fleet::EitherVerifier::new(fleet_verifier)?)
-                } else {
-                    Arc::new(fleet_verifier)
-                }
-            }
-        };
-        let builder = match key_exchange {
+        let verifier = Self::chain_verifier(opts, sets)?;
+        let builder = match opts.key_exchange {
             KeyExchange::Prefer => {
                 ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
             }
@@ -2797,6 +2825,9 @@ impl RaTlsClient {
         if let Err(e) = tls.flush() {
             if fleet::refused_as::<TestPlatform>(&e) {
                 return Err(io::Error::new(io::ErrorKind::Other, TestPlatform));
+            }
+            if fleet::refused_as::<FleetWithoutEvidence>(&e) {
+                return Err(io::Error::new(io::ErrorKind::Other, FleetWithoutEvidence));
             }
             let refused = e
                 .get_ref()
@@ -5078,6 +5109,7 @@ mod development_fleet {
         AnchorSets {
             production: production.into(),
             development: development.into(),
+            public: fleet::public_trust_anchors(),
         }
     }
 
@@ -5208,7 +5240,9 @@ mod development_fleet {
         own_ca.ca_cert_pem = Some("tests/certs/test-intermediate.pem".into());
         let mut public = opts(true, TrustSelection::Public);
         public.attestation = AttestationMode::None;
-        for o in [own_ca, public] {
+        let mut no_evidence = opts(true, TrustSelection::Auto);
+        no_evidence.attestation = AttestationMode::None;
+        for o in [own_ca, public, no_evidence] {
             let err = match RaTlsClient::connect_with("127.0.0.1", 1, o) {
                 Ok(_) => panic!("accepted"),
                 Err(e) => e,
@@ -5218,6 +5252,79 @@ mod development_fleet {
                 err.to_string().contains("accept_development_fleet"),
                 "{err}"
             );
+        }
+    }
+
+    /// A connection without evidence to a server for `127.0.0.1` and
+    /// `localhost`; the handshake alone decides.
+    fn connect_none(
+        host: &str,
+        trust: TrustSelection,
+        sets: &AnchorSets,
+    ) -> io::Result<RaTlsClient> {
+        let (port, _rx) = serve();
+        let o = ConnectOptions {
+            attestation: AttestationMode::None,
+            trust,
+            ..ConnectOptions::default()
+        };
+        RaTlsClient::connect_to(host, port, o, sets)
+    }
+
+    /// Without evidence a fleet certificate is refused, of either platform and
+    /// even for the name it carries: any enclave could answer for any other.
+    #[test]
+    fn none_refuses_a_fleet_certificate() {
+        for s in [
+            sets(INT, PRIVASYS_INTERMEDIATE_CA_DEV_PEM),
+            sets(PRIVASYS_INTERMEDIATE_CA_PEM, INT),
+        ] {
+            for trust in [TrustSelection::Auto, TrustSelection::Public] {
+                let err = match connect_none("127.0.0.1", trust, &s) {
+                    Ok(_) => panic!("a fleet certificate was accepted without evidence"),
+                    Err(e) => e,
+                };
+                assert!(is_fleet_without_evidence(&err), "{err}");
+            }
+        }
+    }
+
+    /// Without evidence the public PKI decides, host name included.
+    #[test]
+    fn none_checks_the_public_pki_and_the_name() {
+        let mut s = AnchorSets::embedded();
+        s.public = fleet::trust_anchors_from_file("tests/certs/test-intermediate.pem").unwrap();
+        for trust in [TrustSelection::Auto, TrustSelection::Public] {
+            assert!(connect_none("127.0.0.1", trust, &s).is_ok());
+            let err = match connect_none("127.0.0.2", trust, &s) {
+                Ok(_) => panic!("a certificate for another name was accepted"),
+                Err(e) => e,
+            };
+            assert!(!is_fleet_without_evidence(&err), "{err}");
+        }
+        // An attested connection does not accept that public certificate.
+        let (reached, err) = try_connect(opts(true, TrustSelection::Auto), &s);
+        assert!(!reached, "{err}");
+    }
+
+    #[test]
+    fn none_goes_with_no_fleet_anchor() {
+        for (trust, ca, says) in [
+            (TrustSelection::Fleet, None, "TrustSelection::Fleet"),
+            (TrustSelection::Auto, Some("ca.pem"), "ca_cert_pem"),
+        ] {
+            let o = ConnectOptions {
+                attestation: AttestationMode::None,
+                trust,
+                ca_cert_pem: ca.map(str::to_string),
+                ..ConnectOptions::default()
+            };
+            let err = match RaTlsClient::connect_with("127.0.0.1", 1, o) {
+                Ok(_) => panic!("accepted"),
+                Err(e) => e,
+            };
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert!(err.to_string().contains(says), "{err}");
         }
     }
 }
@@ -5230,7 +5337,6 @@ mod key_exchange {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const INT_PATH: &str = "tests/certs/test-intermediate.pem";
     const INT: &str = include_str!("../tests/certs/test-intermediate.pem");
     const LEAF: &str = include_str!("../tests/certs/test-leaf.pem");
     const KEY: &str = include_str!("../tests/certs/test-leaf-key.pem");
@@ -5276,16 +5382,18 @@ mod key_exchange {
     }
 
     fn connect(port: u16, key_exchange: KeyExchange) -> io::Result<RaTlsClient> {
-        RaTlsClient::connect_with(
+        // An ordinary TLS connection, with the test CA as the public PKI.
+        let mut sets = fleet::AnchorSets::embedded();
+        sets.public = fleet::trust_anchors_from_file("tests/certs/test-intermediate.pem")?;
+        RaTlsClient::connect_to(
             "127.0.0.1",
             port,
             ConnectOptions {
-                ca_cert_pem: Some(INT_PATH.into()),
                 attestation: AttestationMode::None,
-                trust: TrustSelection::Fleet,
                 key_exchange,
                 ..ConnectOptions::default()
             },
+            &sets,
         )
     }
 

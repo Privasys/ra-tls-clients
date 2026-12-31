@@ -44,7 +44,7 @@ Every SDK takes an attestation mode when it connects:
 
 **Challenge** (the default in Rust, Go and TypeScript) sends a fresh 32-byte context and expects `report_data = SHA-512( SHA-256(SPKI_DER) || context || hctx )`, where `hctx` is the RFC 8446 TLS exporter of this connection with the label `EXPORTER-privasys-ratls-attest-v2` and the context as exporter context. Both ends derive `hctx` from the key schedule and never send it, so the quote is bound to the connection. The server side of this binding was checked with a ProVerif model, see [Privasys/security](https://github.com/Privasys/security).
 
-**None** completes the handshake and chain check only; the Go SDK refuses to verify a connection opened in this mode. In the Go SDK (from v2.0.0) it is for hosts that are not enclaves: a server that presents a Privasys fleet certificate is refused with `ratls.ErrFleetWithoutEvidence`, because that check ignores the host name and without evidence any enclave could answer for any other.
+**None** completes the handshake and chain check only; the Go SDK refuses to verify a connection opened in this mode. In the Go SDK and the Rust library (from v2.0.0) it is for hosts that are not enclaves: a server that presents a Privasys fleet certificate is refused with `ratls.ErrFleetWithoutEvidence` (Rust: `is_fleet_without_evidence`), because that check ignores the host name and without evidence any enclave could answer for any other.
 
 When GPU evidence accompanies the quote (confidential AI workloads), `SHA-256(gpu_evidence)` is appended to the input of `report_data` in both modes. The mutual direction works the same way: a server that requires an attested client answers `client_evidence: required`, and the client presents a quote for its own certificate bound to the connection with the label `EXPORTER-privasys-ratls-attest-v2-client`.
 
@@ -56,7 +56,7 @@ The chain check follows the mode. An attested connection must chain to the Priva
 
 **Production by default.** From v2.0.0 a client accepts the machines of the Privasys production platform only. To reach the test platform as well, set `AcceptDevelopmentFleet` in the Go SDK's `ratls.Options`, or `accept_development_fleet` in Rust's `ConnectOptions`; without it a server of the test platform is refused with `ratls.ErrTestPlatform` (Rust: `is_test_platform`). In the mobile FFI it is the boolean `accept_development_fleet` of `policy_json` and `options_json`, and the refusal has the error kind `test_platform`. The option widens the chain check and nothing else, so a development image still needs `AllowDebugImages` on the policy. The library reads it from no environment variable. `Client.TestPlatformAccepted()` and `CertInfo.TestPlatformAccepted` say whether a connection was opened with it.
 
-Migration from 1.x (Go):
+Migration from 1.x, Go (Rust has the same changes, under `accept_development_fleet`, `privasys_trust_anchors` and `privasys_development_trust_anchors`; `fleet::EitherVerifier` is gone):
 
 - A client of the test platform sets `AcceptDevelopmentFleet: true` in the same change that takes v2.0.0.
 - `PrivasysTrustAnchors()` returns the production CA only; `PrivasysDevelopmentTrustAnchors()` returns the test platform's.
