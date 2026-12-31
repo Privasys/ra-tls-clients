@@ -2763,24 +2763,22 @@ impl RaTlsClient {
 
     /// The `ClientConfig` builder shared by every constructor, with
     /// [`RaTlsClient::chain_verifier`] as its chain check. TLS 1.3 only: the
-    /// exporter of the challenge mode needs it.
+    /// exporter of the challenge mode needs it. The crypto provider is always
+    /// this library's own, aws-lc-rs, never the process default: a program
+    /// that also contains rustls's ring provider has no default to pick, and
+    /// rustls panics.
     fn config_builder(
         opts: &ConnectOptions,
         sets: &fleet::AnchorSets,
     ) -> io::Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>> {
         let verifier = Self::chain_verifier(opts, sets)?;
-        let builder = match opts.key_exchange {
-            KeyExchange::Prefer => {
-                ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            }
-            KeyExchange::RequireHybrid => {
-                let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-                provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
-                ClientConfig::builder_with_provider(Arc::new(provider))
-                    .with_protocol_versions(&[&rustls::version::TLS13])
-                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?
-            }
-        };
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        if opts.key_exchange == KeyExchange::RequireHybrid {
+            provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+        }
+        let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
         Ok(builder
             .dangerous()
             .with_custom_certificate_verifier(verifier))
