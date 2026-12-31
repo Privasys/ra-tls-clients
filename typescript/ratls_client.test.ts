@@ -49,6 +49,7 @@ import {
   parsePemCertificates,
   privasysDevelopmentTrustAnchors,
   privasysTrustAnchors,
+  FleetWithoutEvidenceError,
   TestPlatformError,
   type AnchorSets,
   publicTrustRoots,
@@ -931,6 +932,21 @@ async function startMockServer(opts: MockOptions = {}): Promise<MockServer> {
   return state;
 }
 
+/** A client whose anchors are the given ones. */
+class ClientWithAnchors extends RaTlsClient {
+  private readonly sets: AnchorSets;
+  constructor(port: number, opts: RaTlsClientOptions, sets: AnchorSets) {
+    super("127.0.0.1", port, { attestation: AttestationMode.Deterministic, ...opts });
+    this.sets = sets;
+  }
+  protected override anchorSets(): AnchorSets { return this.sets; }
+}
+
+/** The test root as the public PKI, next to the real fleet anchors. */
+const publicTestPki: AnchorSets = {
+  production: privasysTrustAnchors(), development: privasysDevelopmentTrustAnchors(), publicRoots: TEST_ROOT_PEM,
+};
+
 const loopbackPolicy: VerificationPolicy = {
   tee: TeeType.Tdx, mrTd: MRTD, rtmr1: RTMR1, rtmr2: RTMR2,
   expectedOids: [{ oid: OID_WORKLOAD_APP_ID, expectedValue: TEST_APP_ID }],
@@ -1057,7 +1073,7 @@ describe("loopback", () => {
   test("mode none: certificate only, tagged none", async () => {
     const srv = await startMockServer();
     try {
-      const c = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None });
+      const c = new ClientWithAnchors(srv.port, { attestation: AttestationMode.None }, publicTestPki);
       await c.connect();
       assert.equal(c.evidence, undefined);
       assert.equal(c.attestationTag, "none");
@@ -1163,7 +1179,8 @@ describe("loopback", () => {
   test("trust option validation: public never carries an attested mode or a fleet CA", () => {
     assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Public }), /trust "public" cannot be combined with attestation mode "challenge"/);
     assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Public, attestation: AttestationMode.Deterministic }), /attestation mode "deterministic"/);
-    assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Public, attestation: AttestationMode.None, caCert: Buffer.from(TEST_INT_PEM) }), /caCert .*trust "public"/);
+    assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Public, attestation: AttestationMode.None, caCert: Buffer.from(TEST_INT_PEM) }), /options.caCert needs an attested mode/);
+    assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Fleet, attestation: AttestationMode.None }), /trust "fleet" needs an attested mode/);
     assert.throws(() => new RaTlsClient("127.0.0.1", 1, { trust: "system" as TrustMode }), /unknown trust mode "system"/);
     const c = new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Public, attestation: AttestationMode.None });
     assert.equal(c.trustMode, TrustMode.Public);
@@ -1172,38 +1189,54 @@ describe("loopback", () => {
     assert.equal(new RaTlsClient("127.0.0.1", 1, { trust: TrustMode.Fleet }).trustMode, TrustMode.Fleet);
   });
 
-  test("auto without evidence: a leaf under the fleet anchor passes and resolves to fleet", async () => {
+  test("without evidence a fleet certificate is refused, of either platform and for the name it carries", async () => {
     const srv = await startMockServer();
     try {
-      const c = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None });
-      await c.connect();
-      assert.equal(c.trustMode, TrustMode.Auto);
-      assert.equal(c.trustResolved, TrustMode.Fleet);
-      assert.equal((await c.healthz()).attestation, "none");
-      assert.equal(srv.attestCount, 0);
-      c.close();
-      const f = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet });
-      await f.connect();
-      assert.equal(f.trustResolved, TrustMode.Fleet);
-      f.close();
+      const testCa = parsePemCertificates(TEST_INT_PEM);
+      for (const sets of [
+        { production: testCa, development: privasysDevelopmentTrustAnchors() },
+        { production: privasysTrustAnchors(), development: testCa },
+      ]) {
+        for (const trust of [TrustMode.Auto, TrustMode.Public]) {
+          const c = new ClientWithAnchors(srv.port, { attestation: AttestationMode.None, trust }, sets);
+          await assert.rejects(c.connect(), FleetWithoutEvidenceError);
+          assert.equal(c.trustResolved, undefined);
+        }
+      }
+      assert.equal(srv.paths.length, 0);
     } finally {
       srv.close();
     }
   });
 
-  test("auto without evidence: a chain that reaches neither the fleet nor a public root is refused", async () => {
+  test("without evidence the public PKI decides, host name included", async () => {
     const srv = await startMockServer();
     try {
-      const c = new RaTlsClient("127.0.0.1", srv.port, { attestation: AttestationMode.None }); // embedded anchors, bundled roots
-      await assert.rejects(c.connect(), /reaches neither a Privasys fleet anchor nor a public PKI root for "127.0.0.1"/);
-      assert.equal(c.trustResolved, undefined);
+      for (const trust of [TrustMode.Auto, TrustMode.Public]) {
+        const c = new ClientWithAnchors(srv.port, { attestation: AttestationMode.None, trust }, publicTestPki);
+        await c.connect();
+        assert.equal(c.trustMode, trust);
+        assert.equal(c.trustResolved, TrustMode.Public);
+        assert.equal((await c.healthz()).attestation, "none");
+        c.close();
+        const other = new ClientWithAnchors(srv.port, { attestation: AttestationMode.None, trust, serverName: "other.test" }, publicTestPki);
+        await assert.rejects(other.connect(), /does not verify against the public PKI for "other.test"/);
+      }
       assert.equal(srv.attestCount, 0);
+      const seen = srv.paths.length;
+      // Node's own roots do not hold the test root.
+      const plain = new RaTlsClient("127.0.0.1", srv.port, { attestation: AttestationMode.None });
+      await assert.rejects(plain.connect(), /does not verify against the public PKI for "127.0.0.1"/);
+      // An attested connection does not accept that public certificate.
+      const attested = new ClientWithAnchors(srv.port, {}, publicTestPki);
+      await assert.rejects(attested.connect(), /does not reach a trusted Privasys fleet anchor/);
+      assert.equal(srv.paths.length, seen);
     } finally {
       srv.close();
     }
   });
 
-  test("a self-signed server is refused in every attested mode, in fleet, and in auto without evidence", async () => {
+  test("a self-signed server is refused in every mode", async () => {
     const srv = await startMockServer({ cert: TEST_SELF_SIGNED_PEM, key: TEST_SELF_SIGNED_KEY_PEM });
     try {
       const fleetCases: RaTlsClientOptions[] = [
@@ -1211,21 +1244,16 @@ describe("loopback", () => {
         { attestation: AttestationMode.Deterministic },
         { caCert: Buffer.from(TEST_INT_PEM) },                                // challenge, caller CA
         { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.Deterministic, trust: TrustMode.Auto },
-        { attestation: AttestationMode.None, trust: TrustMode.Fleet },
-        { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet },
+        { trust: TrustMode.Fleet },
       ];
       for (const opts of fleetCases) {
         const c = new RaTlsClient("127.0.0.1", srv.port, opts);
         await assert.rejects(c.connect(), /does not reach a trusted Privasys fleet anchor/, JSON.stringify(opts));
       }
-      // Auto without evidence: fleet fails, then the public walk fails too.
-      const auto = new RaTlsClient("127.0.0.1", srv.port, { attestation: AttestationMode.None });
-      await assert.rejects(auto.connect(), /reaches neither a Privasys fleet anchor nor a public PKI root/);
-      const autoCa = new RaTlsClient("127.0.0.1", srv.port, { caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None });
-      await assert.rejects(autoCa.connect(), /reaches neither/);
-      // Public only: Node's own verifier at the handshake.
-      const pub = new RaTlsClient("127.0.0.1", srv.port, { attestation: AttestationMode.None, trust: TrustMode.Public });
-      await assert.rejects(pub.connect(), /TLS connect: .*self.signed/i);
+      for (const trust of [TrustMode.Auto, TrustMode.Public]) {
+        const c = new RaTlsClient("127.0.0.1", srv.port, { attestation: AttestationMode.None, trust });
+        await assert.rejects(c.connect(), /does not verify against the public PKI .*SELF_SIGNED/);
+      }
       assert.equal(srv.attestCount, 0);
     } finally {
       srv.close();
@@ -1381,10 +1409,9 @@ describe("key exchange", () => {
   test("require_hybrid refuses a classical server after one dial", { skip: !hasHybrid && "OpenSSL before 3.5" }, async () => {
     const srv = await groupServer("X25519");
     try {
-      const c = new RaTlsClient("127.0.0.1", srv.port, {
-        caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet,
-        keyExchange: KeyExchange.RequireHybrid,
-      });
+      const c = new ClientWithAnchors(srv.port, {
+        attestation: AttestationMode.None, keyExchange: KeyExchange.RequireHybrid,
+      }, publicTestPki);
       // The message keeps the cause: the alert the server sent.
       await assert.rejects(c.connect(), (e: unknown) =>
         e instanceof ClassicalKeyExchangeError && /handshake failure/i.test(e.message) && !e.message.endsWith(": "));
@@ -1398,10 +1425,9 @@ describe("key exchange", () => {
   test("require_hybrid connects to a hybrid server", { skip: !hasHybrid && "OpenSSL before 3.5" }, async () => {
     const srv = await groupServer(`${HYBRID_KEY_EXCHANGE_GROUP}:X25519`);
     try {
-      const c = new RaTlsClient("127.0.0.1", srv.port, {
-        caCert: Buffer.from(TEST_INT_PEM), attestation: AttestationMode.None, trust: TrustMode.Fleet,
-        keyExchange: KeyExchange.RequireHybrid,
-      });
+      const c = new ClientWithAnchors(srv.port, {
+        attestation: AttestationMode.None, keyExchange: KeyExchange.RequireHybrid,
+      }, publicTestPki);
       await c.connect();
       // Named by Node 24.22 and later, left empty by earlier releases.
       assert.ok([HYBRID_KEY_EXCHANGE_GROUP, ""].includes(c.keyExchangeGroup), `unexpected group ${c.keyExchangeGroup}`);
@@ -1419,16 +1445,6 @@ describe("key exchange", () => {
 // ---------------------------------------------------------------------------
 //  Production only by default, the test platform by option
 // ---------------------------------------------------------------------------
-
-/** A client whose embedded anchors are the given ones. */
-class ClientWithAnchors extends RaTlsClient {
-  private readonly sets: AnchorSets;
-  constructor(port: number, opts: RaTlsClientOptions, sets: AnchorSets) {
-    super("127.0.0.1", port, { attestation: AttestationMode.Deterministic, ...opts });
-    this.sets = sets;
-  }
-  protected override anchorSets(): AnchorSets { return this.sets; }
-}
 
 describe("development fleet", () => {
   const testCa = parsePemCertificates(TEST_INT_PEM);
@@ -1500,7 +1516,8 @@ describe("development fleet", () => {
   test("a value or a combination that makes no sense is refused when the client is made", () => {
     const refused = (opts: RaTlsClientOptions, says: RegExp) => assert.throws(() => new RaTlsClient("127.0.0.1", 1, opts), says);
     refused({ acceptDevelopmentFleet: true, caCert: Buffer.from(TEST_INT_PEM) }, /acceptDevelopmentFleet .*caCert/);
-    refused({ acceptDevelopmentFleet: true, attestation: AttestationMode.None, trust: TrustMode.Public }, /acceptDevelopmentFleet/);
+    refused({ acceptDevelopmentFleet: true, attestation: AttestationMode.None, trust: TrustMode.Public }, /acceptDevelopmentFleet needs an attested mode/);
+    refused({ acceptDevelopmentFleet: true, attestation: AttestationMode.None }, /acceptDevelopmentFleet needs an attested mode/);
     refused({ acceptDevelopmentFleet: "true" as unknown as boolean }, /must be true or false/);
   });
 });

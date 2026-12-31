@@ -222,14 +222,18 @@ export type Framing = (typeof Framing)[keyof typeof Framing];
  *
  * - Fleet: the Privasys fleet anchors, or the caller CA when one is given,
  *   without hostname verification (peers are dialled by IP; the identity is
- *   the evidence plus the app identity in the certificate).
+ *   the evidence plus the app identity in the certificate). Not valid with
+ *   AttestationMode.None.
  * - Public: the platform's public PKI roots with ordinary hostname
  *   verification, for a host that is not an enclave (the identity provider,
  *   for example). Only valid with AttestationMode.None: an attested
  *   connection must chain to the fleet.
  * - Auto (default): Fleet whenever evidence is requested (Challenge or
- *   Deterministic); with AttestationMode.None the chain is accepted when it
- *   satisfies Fleet or Public. An attested mode is never downgraded to Public.
+ *   Deterministic), Public with AttestationMode.None. Never both.
+ *
+ * A connection without evidence never accepts a fleet certificate: the fleet
+ * check ignores the host name, so any enclave could answer for any other
+ * (FleetWithoutEvidenceError).
  */
 export const TrustMode = {
   Auto: "auto",
@@ -1158,10 +1162,23 @@ export class TestPlatformError extends Error {
   }
 }
 
+/**
+ * A connection with AttestationMode.None reached a server that presents a
+ * Privasys fleet certificate.
+ */
+export class FleetWithoutEvidenceError extends Error {
+  constructor() {
+    super("RA-TLS: this server is a Privasys enclave, and a connection without evidence cannot tell which one; use AttestationMode.Challenge or AttestationMode.Deterministic");
+    this.name = "FleetWithoutEvidenceError";
+  }
+}
+
 /** The anchors a connection chooses from. */
 export interface AnchorSets {
   production: crypto.X509Certificate[];
   development: crypto.X509Certificate[];
+  /** Public PKI roots (PEM) for a connection without evidence. Default: Node's own. */
+  publicRoots?: string;
 }
 
 function certValidAt(c: crypto.X509Certificate, now: Date): boolean {
@@ -1644,7 +1661,7 @@ export interface RaTlsClientOptions {
    * Fleet trust anchors for the server chain: a path to a PEM file, or PEM
    * contents as a Buffer. Default: the embedded Privasys production
    * intermediate. Always used fleet-style (no hostname check); never combined
-   * with trust Public.
+   * with attestation None.
    */
   caCert?: string | Buffer;
   /**
@@ -1652,14 +1669,15 @@ export interface RaTlsClientOptions {
    * production. The default is production only: a server of the test platform
    * is refused with TestPlatformError. It widens the chain check and nothing
    * else: a policy still refuses development images unless it allows them. It
-   * cannot be combined with caCert or trust Public. Only the caller's code
+   * cannot be combined with caCert or attestation None. Only the caller's code
    * sets it: the library reads it from no environment variable and from
    * nothing a server sends.
    */
   acceptDevelopmentFleet?: boolean;
   /**
    * Which verifier the server chain must satisfy (default Auto): Fleet, Public
-   * or Auto, see TrustMode. Public requires attestation None and no caCert.
+   * or Auto, see TrustMode. Public requires attestation None, and Fleet an
+   * attested mode.
    */
   trust?: TrustMode;
   /** Connect and read timeout in milliseconds (default 10000). */
@@ -1748,14 +1766,19 @@ export class RaTlsClient {
       if (this.mode !== AttestationMode.None) {
         throw new Error(`ratls: options.trust "public" cannot be combined with attestation mode "${this.mode}": an attested connection must chain to the fleet anchors`);
       }
-      if (opts.caCert !== undefined) throw new Error('ratls: options.caCert is a fleet anchor and cannot be combined with options.trust "public"');
+    }
+    if (this.mode === AttestationMode.None) {
+      const needs = (what: string, why: string) => new Error(`ratls: ${what} needs an attested mode: ${why}`);
+      const publicPki = "a connection without evidence is checked against the public PKI";
+      if (trust === TrustMode.Fleet) throw needs('options.trust "fleet"', "without evidence a fleet certificate does not say which enclave answered");
+      if (opts.caCert !== undefined) throw needs("options.caCert", publicPki);
+      if (opts.acceptDevelopmentFleet) throw needs("options.acceptDevelopmentFleet", publicPki);
     }
     if (opts.acceptDevelopmentFleet !== undefined && typeof opts.acceptDevelopmentFleet !== "boolean") {
       throw new Error("ratls: options.acceptDevelopmentFleet must be true or false");
     }
-    if (opts.acceptDevelopmentFleet) {
-      if (opts.caCert !== undefined) throw new Error("ratls: options.acceptDevelopmentFleet cannot be combined with options.caCert, which replaces the Privasys anchors");
-      if (trust === TrustMode.Public) throw new Error('ratls: options.acceptDevelopmentFleet cannot be combined with options.trust "public", which accepts no Privasys anchor');
+    if (opts.acceptDevelopmentFleet && opts.caCert !== undefined) {
+      throw new Error("ratls: options.acceptDevelopmentFleet cannot be combined with options.caCert, which replaces the Privasys anchors");
     }
     this.acceptDevelopmentFleet = opts.acceptDevelopmentFleet === true;
     this.trust = trust;
@@ -1773,20 +1796,18 @@ export class RaTlsClient {
    * is missing in a mode that asked for it.
    */
   async connect(): Promise<void> {
-    // Public only: Node's own verifier (bundled roots, hostname) at the
-    // handshake. Otherwise the chain is checked right after the handshake,
-    // before anything is sent: the fleet walk accepts an intermediate anchor
-    // and skips the hostname, which Node's verifier cannot do, and in Auto
-    // without evidence the public walk is the second chance on the same
-    // connection.
-    const publicOnly = this.trust === TrustMode.Public;
-    const fleetOnly = this.trust === TrustMode.Fleet || this.mode !== AttestationMode.None;
+    // Without evidence, Node's own verifier decides (its roots, hostname): its
+    // verdict is read right after the handshake, before anything is sent, so
+    // that a fleet certificate can be named. With evidence the fleet walk runs
+    // at the same point: it accepts an intermediate anchor and skips the
+    // hostname, which Node's verifier cannot do.
+    const publicOnly = this.mode === AttestationMode.None;
+    const sets = this.anchorSets();
     let anchors: crypto.X509Certificate[] = [];
     // Set when the connection does not accept the test platform, only so that
     // a refusal can say so; these never make a chain acceptable.
     let testPlatform: crypto.X509Certificate[] = [];
     if (!publicOnly) {
-      const sets = this.anchorSets();
       if (this.opts.caCert === undefined && !this.acceptDevelopmentFleet) testPlatform = sets.development;
       anchors = this.opts.caCert === undefined
         ? [...sets.production, ...(this.acceptDevelopmentFleet ? sets.development : [])]
@@ -1799,9 +1820,10 @@ export class RaTlsClient {
       port: this.port,
       minVersion: "TLSv1.3",
       ALPNProtocols: [RATLS_ALPN_PROTO, "http/1.1"],
-      rejectUnauthorized: publicOnly,
+      rejectUnauthorized: false, // checked by checkPublic or checkFleet below
       timeout: this.timeout,
     };
+    if (publicOnly && sets.publicRoots) options.ca = sets.publicRoots;
     if (!publicOnly) options.checkServerIdentity = () => undefined;
     if (this.opts.serverName) options.servername = this.opts.serverName;
     if (this.opts.keyExchangeGroups) options.ecdhCurve = this.opts.keyExchangeGroups;
@@ -1842,7 +1864,9 @@ export class RaTlsClient {
     }
 
     try {
-      this.resolvedTrust = publicOnly ? TrustMode.Public : this.verifyTrust(anchors, testPlatform, fleetOnly);
+      if (publicOnly) this.checkPublic(sock, sets);
+      else this.checkFleet(anchors, testPlatform);
+      this.resolvedTrust = publicOnly ? TrustMode.Public : TrustMode.Fleet;
       await this.attest(this.mode);
     } catch (e) {
       this.close();
@@ -1850,22 +1874,21 @@ export class RaTlsClient {
     }
   }
 
-  /** The chain check after the handshake: fleet first, then public when Auto allows it. */
-  private verifyTrust(anchors: crypto.X509Certificate[], testPlatform: crypto.X509Certificate[], fleetOnly: boolean): ResolvedTrust {
+  /** The chain check of an attested connection. */
+  private checkFleet(anchors: crypto.X509Certificate[], testPlatform: crypto.X509Certificate[]): void {
     try {
       verifyFleetChain(this.peerChain, anchors);
-      return TrustMode.Fleet;
-    } catch (fleetErr) {
-      if (reaches(this.peerChain, testPlatform)) throw new TestPlatformError();
-      if (fleetOnly) throw fleetErr;
-      const identity = this.opts.serverName ?? this.host;
-      try {
-        verifyPublicChain(this.peerChain, identity);
-        return TrustMode.Public;
-      } catch (publicErr) {
-        throw new Error(`RA-TLS: certificate chain reaches neither a Privasys fleet anchor nor a public PKI root for "${identity}" (trust auto, no evidence requested): ${(fleetErr as Error).message}; ${(publicErr as Error).message}`);
-      }
+    } catch (e) {
+      throw reaches(this.peerChain, testPlatform) ? new TestPlatformError() : e;
     }
+  }
+
+  /** The chain check of a connection without evidence: Node's verdict on the public PKI and the hostname. */
+  private checkPublic(sock: tls.TLSSocket, sets: AnchorSets): void {
+    if (sock.authorized) return;
+    if (reaches(this.peerChain, [...sets.production, ...sets.development])) throw new FleetWithoutEvidenceError();
+    const cause = sock.authorizationError as unknown;
+    throw new Error(`RA-TLS: the certificate does not verify against the public PKI for "${this.opts.serverName ?? this.host}": ${cause instanceof Error ? cause.message : String(cause)}`);
   }
 
   /** Close the connection. */
