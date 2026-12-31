@@ -955,16 +955,19 @@ def pki(tmp_path_factory):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
     from datetime import timedelta
+    import ipaddress
 
     now = datetime.now(timezone.utc)
 
-    def make(cn, issuer_name, issuer_key, ca, exts=()):
+    def make(cn, issuer_name, issuer_key, ca, exts=(), names=()):
         key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
         b = (x509.CertificateBuilder().subject_name(name).issuer_name(issuer_name or name)
              .public_key(key.public_key()).serial_number(x509.random_serial_number())
              .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=1))
              .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+        if names:
+            b = b.add_extension(x509.SubjectAlternativeName(names), critical=False)
         for oid, value in exts:
             b = b.add_extension(x509.UnrecognizedExtension(x509.ObjectIdentifier(oid), value), critical=False)
         return key, b.sign(issuer_key or key, hashes.SHA256())
@@ -972,7 +975,8 @@ def pki(tmp_path_factory):
     root_key, root = make("Test Root CA", None, None, True)
     int_key, inter = make("Test Intermediate CA", root.subject, root_key, True)
     leaf_key, leaf = make("enclave", inter.subject, int_key, False, [
-        (OID_IMAGE_PROFILE, b"production"), (OID_WORKLOAD_APP_ID, APP_ID)])
+        (OID_IMAGE_PROFILE, b"production"), (OID_WORKLOAD_APP_ID, APP_ID)], names=[
+        x509.DNSName("enclave.test"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))])
     # A caller enclave's identity for the mutual leg: same intermediate, its own app id.
     caller_key, caller = make("caller", inter.subject, int_key, False, [
         (OID_IMAGE_PROFILE, b"production"), (OID_WORKLOAD_APP_ID, CALLER_APP_ID)])
@@ -1041,9 +1045,18 @@ def test_loopback_raw_binding(pki, server):
             client.reattest()
 
 
+def _public_client(pki, port, **kwargs):
+    """A client without evidence, with the test root as the only public root."""
+    client = RaTlsClient("127.0.0.1", port, attestation=AttestationMode.NONE, **kwargs)
+    ctx = client._common_context(ssl.create_default_context(cafile=str(pki["dir"] / "root.pem")))
+    # Python 3.13+ asks for key identifiers that the test chain does not carry.
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    client._public_context = lambda: ctx
+    return client
+
+
 def test_loopback_mode_none(pki, server):
-    ca = str(pki["dir"] / "intermediate.pem")
-    with RaTlsClient("127.0.0.1", server.port, ca_cert=ca, attestation=AttestationMode.NONE) as client:
+    with _public_client(pki, server.port) as client:
         assert client.attestation_tag == "none" and client.evidence is None
         info = client.verify_certificate(POLICY)      # extensions only
         assert info.quote is None and info.attestation is AttestationMode.NONE
@@ -1223,8 +1236,11 @@ def test_trust_option_validation():
         RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC)
     with pytest.raises(ValueError, match='attestation mode "deterministic"'):
         RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC, attestation=AttestationMode.DETERMINISTIC)
-    with pytest.raises(ValueError, match='ca_cert .*trust "public"'):
-        RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC, attestation=AttestationMode.NONE, ca_cert="anchor.pem")
+    for kwargs, what in ((dict(ca_cert="anchor.pem"), "ca_cert"), (dict(trust=TrustMode.FLEET), 'trust "fleet"'),
+                         (dict(accept_development_fleet=True), "accept_development_fleet"),
+                         (dict(trust=TrustMode.PUBLIC, ca_cert="anchor.pem"), "ca_cert")):
+        with pytest.raises(ValueError, match=f"^{what} needs an attested mode"):
+            RaTlsClient("127.0.0.1", 1, attestation=AttestationMode.NONE, **kwargs)
     with pytest.raises(ValueError, match="unknown trust mode"):
         RaTlsClient("127.0.0.1", 1, trust="public")  # type: ignore[arg-type]
     client = RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC, attestation=AttestationMode.NONE)
@@ -1272,9 +1288,6 @@ def test_development_fleet(pki, server, backend):
 def test_development_fleet_option_validation():
     with pytest.raises(ValueError, match="accept_development_fleet cannot be combined with ca_cert"):
         RaTlsClient("127.0.0.1", 1, ca_cert="anchor.pem", accept_development_fleet=True)
-    with pytest.raises(ValueError, match='accept_development_fleet cannot be combined with trust "public"'):
-        RaTlsClient("127.0.0.1", 1, trust=TrustMode.PUBLIC, attestation=AttestationMode.NONE,
-                    accept_development_fleet=True)
     for value in ("true", 1, None):
         with pytest.raises(ValueError, match="must be True or False"):
             RaTlsClient("127.0.0.1", 1, accept_development_fleet=value)  # type: ignore[arg-type]
@@ -1309,41 +1322,45 @@ def self_signed_server(tmp_path):
     srv.close()
 
 
-def test_loopback_auto_without_evidence_accepts_the_fleet_chain(pki, server):
-    ca = str(pki["dir"] / "intermediate.pem")
-    with RaTlsClient("127.0.0.1", server.port, ca_cert=ca, attestation=AttestationMode.NONE) as client:
-        assert client.trust is TrustMode.AUTO
-        assert client.trust_resolved is TrustMode.FLEET
-        assert client.healthz()["attestation"] == "none"
-    with RaTlsClient("127.0.0.1", server.port, ca_cert=ca, attestation=AttestationMode.NONE,
-                     trust=TrustMode.FLEET) as client:
-        assert client.trust_resolved is TrustMode.FLEET
-    # The attested default resolves to the fleet as before.
-    with RaTlsClient("127.0.0.1", server.port, ca_cert=ca) as client:
-        assert client.trust_resolved is TrustMode.FLEET
-        assert client.attestation_tag == ("challenge" if rc.HAVE_PYOPENSSL else "deterministic")
-    # Embedded anchors, no evidence: the test chain reaches neither the fleet nor a public root.
-    with pytest.raises(ssl.SSLCertVerificationError, match="reaches neither a Privasys fleet anchor nor a public PKI root"):
+def test_loopback_without_evidence_the_public_pki_decides(pki, server):
+    for trust in (TrustMode.AUTO, TrustMode.PUBLIC):
+        with _public_client(pki, server.port, trust=trust) as client:
+            assert client.trust is trust and client.trust_resolved is TrustMode.PUBLIC
+            assert client.healthz()["attestation"] == "none"
+        with pytest.raises(ssl.SSLCertVerificationError, match="[Hh]ostname mismatch"):
+            _public_client(pki, server.port, trust=trust, server_name="other.test").connect()
+    # The system's own roots do not hold the test root.
+    with pytest.raises(ssl.SSLCertVerificationError):
         RaTlsClient("127.0.0.1", server.port, attestation=AttestationMode.NONE).connect()
-    assert server.attest_calls == 1
+    # An attested connection does not accept that public certificate.
+    attested = RaTlsClient("127.0.0.1", server.port)
+    attested._public_context = lambda: ssl.create_default_context(cafile=str(pki["dir"] / "root.pem"))
+    with pytest.raises(ssl.SSLCertVerificationError):
+        attested.connect()
+    assert server.attest_calls == 0
+
+
+def test_loopback_without_evidence_a_fleet_certificate_is_refused(pki, server):
+    inter, other = pki["dir"] / "intermediate.pem", pki["dir"] / "other.pem"
+    for production, development in ((inter, other), (other, inter)):
+        for trust in (TrustMode.AUTO, TrustMode.PUBLIC):
+            client = _client_with_anchors(server.port, production, development, trust=trust,
+                                          attestation=AttestationMode.NONE)
+            with pytest.raises(rc.FleetWithoutEvidenceError, match="this server is a Privasys enclave"):
+                client.connect()
+            assert client.trust_resolved is None
+    assert server.attest_calls == 0
 
 
 def test_loopback_self_signed_is_refused(pki, self_signed_server):
     port = self_signed_server.port
     ca = str(pki["dir"] / "intermediate.pem")
-    # Attested modes and trust fleet: the chain must reach a fleet anchor.
-    for kwargs in (dict(), dict(ca_cert=ca), dict(attestation=AttestationMode.NONE, trust=TrustMode.FLEET),
-                   dict(ca_cert=ca, attestation=AttestationMode.NONE, trust=TrustMode.FLEET)):
-        with pytest.raises(ssl.SSLCertVerificationError):
+    # Attested modes: the chain must reach a fleet anchor. Without evidence: a public root.
+    for kwargs in (dict(), dict(ca_cert=ca), dict(trust=TrustMode.FLEET), dict(attestation=AttestationMode.NONE),
+                   dict(attestation=AttestationMode.NONE, trust=TrustMode.PUBLIC)):
+        with pytest.raises(ssl.SSLCertVerificationError) as err:
             RaTlsClient("127.0.0.1", port, **kwargs).connect()
-    # Auto without evidence: fleet fails, then the public verifier fails too.
-    with pytest.raises(ssl.SSLCertVerificationError, match="reaches neither"):
-        RaTlsClient("127.0.0.1", port, attestation=AttestationMode.NONE).connect()
-    with pytest.raises(ssl.SSLCertVerificationError, match="reaches neither"):
-        RaTlsClient("127.0.0.1", port, ca_cert=ca, attestation=AttestationMode.NONE).connect()
-    # Public only: the system verifier alone.
-    with pytest.raises(ssl.SSLCertVerificationError):
-        RaTlsClient("127.0.0.1", port, attestation=AttestationMode.NONE, trust=TrustMode.PUBLIC).connect()
+        assert not isinstance(err.value, (rc.TestPlatformError, rc.FleetWithoutEvidenceError))
     assert self_signed_server.attest_calls == 0
 
 

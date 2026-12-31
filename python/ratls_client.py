@@ -48,10 +48,11 @@ Chain check (``TrustMode``): an attested connection must chain to one of the
 embedded Privasys intermediate CAs or to the certificates of a caller-supplied
 PEM file, without hostname verification:
 peers are dialled by IP, the identity is measurement plus app id. With no
-evidence requested the default trust mode AUTO also accepts the system's
-public PKI roots with ordinary hostname verification, so a host that is not an
-enclave (privasys.id, the identity provider) is reachable through the same
-client. An attested mode is never downgraded to public PKI.
+evidence requested the system's public PKI roots decide, with ordinary hostname
+verification, so a host that is not an enclave (privasys.id, the identity
+provider) is reachable through the same client. Neither stands in for the
+other: an enclave reached without evidence is refused with
+``FleetWithoutEvidenceError``.
 
 The embedded anchors are production only. ``accept_development_fleet=True``
 accepts the machines of the Privasys test platform as well; without it, a
@@ -134,7 +135,7 @@ __all__ = [
     "ExpectedOid", "VerificationPolicy", "QuoteVerificationConfig", "QuoteVerificationResult",
     "QuoteVerificationStatus", "TCBStatus", "GPUAttestationResult",
     "DepTdxMeasurement", "DepMeasurement", "DependencyEntry", "DependencySet",
-    "RaTlsClient", "TestPlatformError", "PRIVASYS_TRUST_ANCHORS_PEM", "PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM",
+    "RaTlsClient", "TestPlatformError", "FleetWithoutEvidenceError", "PRIVASYS_TRUST_ANCHORS_PEM", "PRIVASYS_DEVELOPMENT_TRUST_ANCHORS_PEM",
     "inspect_der_certificate", "print_cert_info", "verify_evidence", "verify_certificate_extensions",
     "expected_report_data", "client_report_data", "quote_report_data", "check_quote_time",
     "platform_allowed", "PlatformIdentity", "platform_identity_from_quote",
@@ -247,6 +248,15 @@ class TestPlatformError(ssl.SSLCertVerificationError):
                          "production only. To accept the test platform, set accept_development_fleet.")
 
 
+class FleetWithoutEvidenceError(ssl.SSLCertVerificationError):
+    """A connection with ``AttestationMode.NONE`` reached a server that
+    presents a Privasys fleet certificate. Nothing was sent to it."""
+
+    def __init__(self) -> None:
+        super().__init__("RA-TLS: this server is a Privasys enclave, and a connection without evidence cannot "
+                         "tell which one; use AttestationMode.CHALLENGE or AttestationMode.DETERMINISTIC")
+
+
 # ---------------------------------------------------------------------------
 #  Quote byte offsets
 # ---------------------------------------------------------------------------
@@ -323,16 +333,20 @@ class TrustMode(Enum):
     """Which verifier the server chain must satisfy at the handshake.
 
     AUTO (default): FLEET whenever evidence is requested (DETERMINISTIC or
-    CHALLENGE); with ``AttestationMode.NONE`` the chain is accepted when it
-    satisfies FLEET or PUBLIC. An attested mode is never downgraded to PUBLIC.
+    CHALLENGE), PUBLIC with ``AttestationMode.NONE``. Never both.
+
+    A connection without evidence never accepts a fleet certificate: the fleet
+    check ignores the host name, so any enclave could answer for any other
+    (``FleetWithoutEvidenceError``).
 
     FLEET: the Privasys fleet anchors, or the caller CA (``ca_cert``) when one
     is given, without hostname verification: peers are dialled by IP and the
-    identity is the evidence plus the app identity in the certificate.
+    identity is the evidence plus the app identity in the certificate. Not
+    valid with ``AttestationMode.NONE``.
 
     PUBLIC: the system's public PKI roots with ordinary hostname verification,
     for a host that is not an enclave (the identity provider, for example).
-    Only valid with ``AttestationMode.NONE`` and without ``ca_cert``.
+    Only valid with ``AttestationMode.NONE``.
     """
     AUTO = "auto"
     FLEET = "fleet"
@@ -1805,7 +1819,7 @@ class RaTlsClient:
     host, port : the peer, usually dialled by IP.
     ca_cert : path to a PEM file whose certificates replace the embedded
         Privasys intermediates as fleet trust anchors. Always used fleet-style
-        (no hostname verification); never combined with ``TrustMode.PUBLIC``.
+        (no hostname verification); never combined with ``AttestationMode.NONE``.
     timeout : socket timeout in seconds.
     attestation : CHALLENGE, DETERMINISTIC or NONE. None (the default) picks
         CHALLENGE on the pyOpenSSL transport and DETERMINISTIC on the standard
@@ -1814,7 +1828,7 @@ class RaTlsClient:
     server_name : TLS SNI for per-workload certificates; also the Host header
         and the identity checked by the public verifier.
     trust : AUTO (default), FLEET or PUBLIC, see ``TrustMode``. PUBLIC with an
-        attested mode, or with ``ca_cert``, raises ValueError here.
+        attested mode, and FLEET without one, raise ValueError here.
     tls_backend : AUTO (default), STDLIB or PYOPENSSL, see ``TlsBackend``.
     context : fixes the 32-byte challenge context of the first exchange, for a
         verifier relaying a challenge chosen elsewhere (section 3.3). Default
@@ -1831,25 +1845,15 @@ class RaTlsClient:
         test platform runs development builds, so set this only in a program
         that is meant for it, and never from an environment variable or from
         anything a server sends. Cannot be combined with ``ca_cert``, which
-        replaces the Privasys anchors, or with ``TrustMode.PUBLIC``.
+        replaces the Privasys anchors, or with ``AttestationMode.NONE``.
 
     A refusal costs a second connection
     -----------------------------------
     CPython's ``ssl`` module does not hand over the chain of a handshake it
-    refused. To name the test platform in the error, the client connects once
-    more with that platform's anchors alone, sends nothing and closes it. The
+    refused. To name the test platform, or an enclave reached without evidence,
+    in the error, the client connects once more with those anchors alone, sends
+    nothing and closes it. The
     outcome only chooses the error; the connection is refused either way.
-
-    AUTO without evidence and the second connection
-    -----------------------------------------------
-    CPython's ``ssl`` module verifies a chain only inside a handshake: there
-    is no API to verify a captured chain out of band, and no verify callback.
-    So in AUTO with ``AttestationMode.NONE`` the fleet handshake runs first
-    and, when it fails on the chain, the client connects a second time with
-    ``ssl.create_default_context()`` (system roots, hostname checked). A host
-    that is an enclave costs one handshake; a host that is not costs two. A
-    caller that knows the host is not an enclave passes
-    ``trust=TrustMode.PUBLIC`` and skips the first attempt.
     """
 
     def __init__(self, host: str, port: int = 443, ca_cert: Optional[str] = None,
@@ -1871,17 +1875,22 @@ class RaTlsClient:
                 raise ValueError(f'trust "public" cannot be combined with attestation mode '
                                  f'"{attestation.value}": an attested connection must chain to '
                                  f'the fleet anchors')
-            if ca_cert is not None:
-                raise ValueError('ca_cert is a fleet anchor and cannot be combined with trust "public"')
         if not isinstance(accept_development_fleet, bool):
             raise ValueError("accept_development_fleet must be True or False")
         if accept_development_fleet:
             if ca_cert is not None:
                 raise ValueError("accept_development_fleet cannot be combined with ca_cert, "
                                  "which replaces the Privasys anchors")
-            if trust is TrustMode.PUBLIC:
-                raise ValueError('accept_development_fleet cannot be combined with trust "public", '
-                                 'which accepts no Privasys anchor')
+        if attestation is AttestationMode.NONE:
+            public_pki = "a connection without evidence is checked against the public PKI"
+            for given, what, why in (
+                (trust is TrustMode.FLEET, 'trust "fleet"',
+                 "without evidence a fleet certificate does not say which enclave answered"),
+                (ca_cert is not None, "ca_cert", public_pki),
+                (accept_development_fleet, "accept_development_fleet", public_pki),
+            ):
+                if given:
+                    raise ValueError(f"{what} needs an attested mode: {why}")
         self._accept_development_fleet = accept_development_fleet
         if context is not None and len(context) != CONTEXT_LEN:
             raise ValueError(f"context must be {CONTEXT_LEN} bytes")
@@ -2048,9 +2057,11 @@ class RaTlsClient:
         try:
             self._connect_checked()
         except ssl.SSLCertVerificationError as exc:
-            # Say so when the default anchors refused the test platform.
-            if (self.trust is not TrustMode.PUBLIC and not self.ca_cert and not self._accept_development_fleet
-                    and self._server_reaches(self._anchor_sets()[1])):
+            production, development = self._anchor_sets()
+            if self.attestation is AttestationMode.NONE:
+                if self._server_reaches(production + development):
+                    raise FleetWithoutEvidenceError() from exc
+            elif not self.ca_cert and not self._accept_development_fleet and self._server_reaches(development):
                 raise TestPlatformError() from exc
             raise
         try:
@@ -2063,34 +2074,17 @@ class RaTlsClient:
             raise
 
     def _connect_checked(self) -> None:
-        """The handshake with the chain check of the trust mode."""
-        public_only = self.trust is TrustMode.PUBLIC
-        fleet_only = self.trust is TrustMode.FLEET or self.attestation is not AttestationMode.NONE
-        if self.backend is TlsBackend.PYOPENSSL:
-            # Attested modes only: the chain must reach a fleet anchor.
-            self._handshake_pyopenssl()
-            self._trust_resolved = TrustMode.FLEET
-        elif public_only:
+        """The handshake with the chain check: the public PKI and the host name
+        without evidence, the fleet anchors with it. Never both."""
+        if self.attestation is AttestationMode.NONE:
             self._handshake(self._public_context())
             self._trust_resolved = TrustMode.PUBLIC
+            return
+        if self.backend is TlsBackend.PYOPENSSL:
+            self._handshake_pyopenssl()
         else:
-            try:
-                self._handshake(self._fleet_context())
-                self._trust_resolved = TrustMode.FLEET
-            except ssl.SSLCertVerificationError as fleet_err:
-                if fleet_only:
-                    raise
-                # AUTO without evidence: the second chance is the public verifier
-                # on a second connection (see the class docstring).
-                identity = self.server_name or self.host
-                try:
-                    self._handshake(self._public_context())
-                except ssl.SSLCertVerificationError as public_err:
-                    raise ssl.SSLCertVerificationError(
-                        f'certificate chain reaches neither a Privasys fleet anchor nor a public '
-                        f'PKI root for "{identity}" (trust auto, no evidence requested): '
-                        f'fleet: {fleet_err}; public: {public_err}') from public_err
-                self._trust_resolved = TrustMode.PUBLIC
+            self._handshake(self._fleet_context())
+        self._trust_resolved = TrustMode.FLEET
 
     def close(self) -> None:
         if self._tls is not None:
